@@ -14,7 +14,7 @@ Query products, purchase, restore and acknowledge through StoreKit 2 and Google 
 [![CI](https://img.shields.io/github/actions/workflow/status/push-in/pam-native-subscriptions/ci.yml?branch=main&label=ci)](https://github.com/push-in/pam-native-subscriptions/actions/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/push-in/pam-native-subscriptions?color=1f6feb)](LICENSE)
 
-[Install](#install) · [Load and purchase](#quick-example) · [Platforms](#platform-support) · [Production](#production-rules) · [Docs](#docs) · [Issues](https://github.com/push-in/pam-native-subscriptions/issues)
+[Install](#install) · [Load and purchase](#quick-example) · [Offers](#offers) · [Updates](#transaction-updates) · [Platforms](#platform-support) · [Production](#production-rules) · [Docs](#docs) · [Issues](https://github.com/push-in/pam-native-subscriptions/issues)
 
 </div>
 
@@ -65,8 +65,8 @@ Never grant durable entitlement from the device callback alone. Send `verificati
 | Platform | Support | Notes |
 | --- | --- | --- |
 | Android | API 26+ | Google Play Billing 9.1.0 |
-| iOS | 15.0+ | StoreKit 2 |
-| PAM Native | 0.8.0 to < 2.0.0 | From `pam-native.plugin.json`; PHP 8.5+ |
+| iOS | 15.0+ | StoreKit 2; billing plans need iOS 26.4+ and an app built with Xcode 26.5+ |
+| PAM Native | 1.46.0 to < 2.0.0 | From `pam-native.plugin.json`; PHP 8.5+ |
 
 <a id="requirements"></a>
 ## <picture><img src=".github/assets/icons/shield.svg" width="22" height="22" alt=""></picture> Requirements
@@ -93,12 +93,58 @@ Platform SDKs, credentials, entitlements, physical hardware and store configurat
 
 | API | Responsibility |
 | --- | --- |
-| `Subscriptions` | Load products, purchase, restore, and acknowledge. |
+| `Subscriptions` | Load products, purchase, restore, acknowledge, and listen to transaction updates. |
 | `SubscriptionProduct` | Read normalized product, price, and offer metadata. |
+| `SubscriptionOffer` | One way to buy: pricing phases, Play installments or an App Store billing plan. |
+| `SubscriptionPricingPhase` | Price, micros, currency, ISO 8601 period, cycles and `SubscriptionRecurrenceMode`. |
+| `SubscriptionInstallment` | Google Play installment commitment (number of monthly payments). |
+| `SubscriptionCommitment` | App Store billing plan commitment (total and period). |
+| `SubscriptionBillingPlan` | App Store `UpFront` or `Monthly` plan (iOS 26.4+). |
 | `SubscriptionTransaction` | Receive store verification material. |
-| `SubscriptionPurchaseState` | Handle purchased, pending, cancelled, and failed states. |
+| `SubscriptionPurchaseState` | Handle purchased, pending, cancelled, failed, and revoked states. |
 
 All coded states, kinds, and variants are sequential integer-backed enums. Use enum cases in application code; do not depend on raw wire numbers.
+
+<a id="offers"></a>
+## <picture><img src=".github/assets/icons/code.svg" width="22" height="22" alt=""></picture> Offers, installments and billing plans
+
+Each `SubscriptionProduct` lists its `offers`. An offer has its pricing `phases` in charge order (a free trial or an introductory price first, the regular price last) and, depending on the store:
+
+- **Google Play installments** (`installment`): the user commits to monthly payments, for example 12 payments of R$ 19,90 for a yearly plan. Play sells installment subscriptions only in Brazil, France, Italy and Spain. Google Play returns one product per base plan or offer, as before, so `offers` holds that row's offer.
+- **App Store billing plans** (`billingPlan`, `commitment`, iOS 26.4+): a yearly subscription can also be paid monthly during a 12-month commitment, in every storefront except the United States and Singapore. The App Store returns one product, and `offers` lists its `UpFront` and `Monthly` plans. On older iOS, or in an app built without the iOS 26.5 SDK, the product has one offer with its own price.
+
+```php
+$subscriptions->products(['pro.yearly'], function (array $products) use ($subscriptions): void {
+    foreach ($products as $product) {
+        foreach ($product->offers as $offer) {
+            $price = $offer->regularPhase()?->formattedPrice;
+            $label = match (true) {
+                $offer->installment !== null => "{$offer->installment->commitmentPaymentsCount}x {$price}",
+                $offer->commitment !== null => "{$price} ({$offer->commitment->formattedPrice} for {$offer->commitment->period})",
+                default => (string) $price,
+            };
+            // Show $label; when the user picks this offer:
+            // $subscriptions->purchaseOffer($product, $offer, fn ($transaction) => sendToYourBackend($transaction->verification));
+        }
+    }
+});
+```
+
+`purchaseOffer()` passes the Play `offerToken` or the App Store `billingPlan` for you. With `purchase()`, pass `billingPlan: SubscriptionBillingPlan::Monthly` yourself; on a device or build that cannot sell the monthly plan the purchase completes as `Failed` with the reason, and never falls back to the up-front price. Show the commitment next to the price before the purchase; the store sheet shows it again. On the App Store, the signed transaction your server verifies carries the plan (`billingPlanType`, `commitmentInfo`).
+
+<a id="transaction-updates"></a>
+## <picture><img src=".github/assets/icons/sparkle.svg" width="22" height="22" alt=""></picture> Transaction updates
+
+Some transactions do not answer a `purchase()` call: each monthly payment of an App Store billing plan, renewals, refunds and revocations (`SubscriptionPurchaseState::Revoked`), a purchase finished on another device, and a Google Play purchase that leaves the pending state. Listen to them once, early in the app:
+
+```php
+$listener = $subscriptions->onTransactionUpdate(function ($transaction): void {
+    sendToYourBackend($transaction->verification); // verify, update the entitlement, then acknowledge()
+});
+// $subscriptions->stopTransactionUpdates($listener);
+```
+
+On iOS the plugin listens to `Transaction.updates` from app start, so the last four updates that arrive before the first listener are delivered to it. Google Play does not report renewals to the device: use Real-time developer notifications on your server for them. Updates are a live signal; your server and `restore()` remain the source of truth.
 
 <a id="production-rules"></a>
 ## <picture><img src=".github/assets/icons/shield.svg" width="22" height="22" alt=""></picture> Production rules

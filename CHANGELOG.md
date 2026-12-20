@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+- Products list their offers: pricing phases (price, micros, currency, ISO 8601 period,
+  cycles and recurrence mode), Google Play installment commitments (`installment`) and,
+  on iOS 26.4+, App Store billing plans with their commitment (`billingPlan`,
+  `commitment`). `price` and `offerToken` keep their meaning, and Google Play still
+  returns one product per base plan or offer.
+- `purchase()` accepts `billingPlan` (`SubscriptionBillingPlan::Monthly` buys the App
+  Store monthly plan; it fails with the reason on iOS below 26.4 or in an app built
+  without the iOS 26.5 SDK), and `purchaseOffer()` buys an offer from the catalog.
+- `onTransactionUpdate()` / `stopTransactionUpdates()`: App Store renewals (including
+  each monthly payment of a billing plan), refunds and revocations (new
+  `SubscriptionPurchaseState::Revoked`), purchases finished elsewhere, and Google Play
+  purchases that leave the pending state. iOS listens to `Transaction.updates` from app
+  start.
+- Fix: a purchase that failed on the device never called the callback (the PHP side
+  decoded the failure message as a wire map and reported "Wire payload is truncated.").
+  It now completes as `Failed` with the store's message, and `restore()` maps unknown
+  states to `Failed` instead of throwing.
+- Requires PAM Native 1.46.0 or later (plugin `WatchChannel`). Apps on older cores keep
+  resolving 0.2.1.
+- Android: standalone Gradle harness with JVM tests of the product rows and the update
+  fan-out; the PHP, Kotlin and Swift tests check the same recorded store payloads in
+  `tests/fixtures/`.
+
 ## 0.2.1 - 2026-12-08
 
 - Installs with PAM Native 1.x: `pushinbr/pam-native` accepts `^0.8 || ^0.9 || ^0.10 || ^1.0`,

@@ -1,0 +1,53 @@
+[
+  {
+    "id": "pro.yearly",
+    "title": "Pro yearly",
+    "description": "Every feature",
+    "price": "R$ 199,90",
+    "offerToken": "",
+    "offers": [
+      {
+        "offerToken": "",
+        "basePlanId": "",
+        "offerId": "",
+        "tags": [],
+        "billingPlan": 1,
+        "phases": [
+          {"formattedPrice": "R$ 0,00", "priceAmountMicros": 0, "priceCurrencyCode": "BRL", "billingPeriod": "P1W", "billingCycleCount": 1, "recurrenceMode": 2},
+          {"formattedPrice": "R$ 199,90", "priceAmountMicros": 199900000, "priceCurrencyCode": "BRL", "billingPeriod": "P1Y", "billingCycleCount": 0, "recurrenceMode": 1}
+        ],
+        "commitment": {"formattedPrice": "R$ 199,90", "priceAmountMicros": 199900000, "priceCurrencyCode": "BRL", "period": "P1Y"}
+      },
+      {
+        "offerToken": "",
+        "basePlanId": "",
+        "offerId": "",
+        "tags": [],
+        "billingPlan": 2,
+        "phases": [
+          {"formattedPrice": "R$ 19,90", "priceAmountMicros": 19900000, "priceCurrencyCode": "BRL", "billingPeriod": "P1M", "billingCycleCount": 0, "recurrenceMode": 1}
+        ],
+        "commitment": {"formattedPrice": "R$ 238,80", "priceAmountMicros": 238800000, "priceCurrencyCode": "BRL", "period": "P1Y"}
+      }
+    ]
+  },
+  {
+    "id": "pro.monthly",
+    "title": "Pro monthly",
+    "description": "Every feature",
+    "price": "R$ 24,90",
+    "offerToken": "",
+    "offers": [
+      {
+        "offerToken": "",
+        "basePlanId": "",
+        "offerId": "",
+        "tags": [],
+        "phases": [
+          {"formattedPrice": "R$ 9,90", "priceAmountMicros": 9900000, "priceCurrencyCode": "BRL", "billingPeriod": "P1M", "billingCycleCount": 3, "recurrenceMode": 2},
+          {"formattedPrice": "R$ 24,90", "priceAmountMicros": 24900000, "priceCurrencyCode": "BRL", "billingPeriod": "P1M", "billingCycleCount": 0, "recurrenceMode": 1}
+        ]
+      }
+    ]
+  }
+]
