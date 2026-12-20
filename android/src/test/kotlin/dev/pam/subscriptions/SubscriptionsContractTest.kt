@@ -4,6 +4,8 @@ import dev.pam.nativeapp.modules.ModuleCompletion
 import dev.pam.nativeapp.modules.ModuleResultStatus
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -43,6 +45,18 @@ class SubscriptionsContractTest {
         val rows = SubscriptionsContract.productRows(listOf(ProductRow("pro", "Pro", "All", emptyList())))
 
         assertEquals(listOf(mapOf("id" to "pro", "title" to "Pro", "description" to "All", "price" to "", "offerToken" to "", "offers" to emptyList<Any>())), rows)
+    }
+
+    @Test
+    fun theAccountTokenIsALowercaseUuidOrNothing() {
+        assertNull(SubscriptionsContract.obfuscatedAccountId(""))
+        assertEquals(
+            "6f2c1b9e-3a4d-4e5f-8a7b-1c2d3e4f5a6b",
+            SubscriptionsContract.obfuscatedAccountId("6F2C1B9E-3A4D-4E5F-8A7B-1C2D3E4F5A6B"),
+        )
+        listOf("user@example.com", "6f2c1b9e3a4d4e5f8a7b1c2d3e4f5a6b", "6f2c1b9e-3a4d-4e5f-8a7b-1c2d3e4f5a6b\n").forEach {
+            assertThrows(IllegalArgumentException::class.java) { SubscriptionsContract.obfuscatedAccountId(it) }
+        }
     }
 
     @Test

@@ -52,6 +52,13 @@ final class Subscriptions
      * message instead of buying the up-front plan. Each platform ignores the
      * other platform's argument.
      *
+     * `$accountToken` ties the purchase to the signed-in account of your app:
+     * a UUID your server keeps for that user (never an email or a raw user
+     * ID). It is sent as the App Store `appAccountToken` and the Google Play
+     * obfuscated account ID, comes back signed in the store's answer to your
+     * server, and is on SubscriptionTransaction::$accountToken. Your server
+     * then refuses a receipt bought by another account.
+     *
      * @param Closure(SubscriptionTransaction): void $complete
      */
     public function purchase(
@@ -59,11 +66,13 @@ final class Subscriptions
         Closure $complete,
         string $offerToken = '',
         ?SubscriptionBillingPlan $billingPlan = null,
+        string $accountToken = '',
     ): int {
         $this->ids([$productId]);
         if (strlen($offerToken) > 4096) {
             throw new InvalidArgumentException('Invalid offer token.');
         }
+        $accountToken = self::accountToken($accountToken);
 
         return NativeModules::call(
             self::MODULE,
@@ -72,6 +81,7 @@ final class Subscriptions
                 'productId' => $productId,
                 'offerToken' => $offerToken,
                 'billingPlan' => $billingPlan === null ? 0 : $billingPlan->value,
+                'accountToken' => $accountToken,
             ],
             static function (NativeModuleResult $result) use ($productId, $complete): void {
                 // A failure carries a message, not a wire map.
@@ -84,12 +94,17 @@ final class Subscriptions
 
     /**
      * Buys exactly the offer the user picked from SubscriptionProduct::$offers.
+     * `$accountToken` is the same as in purchase().
      *
      * @param Closure(SubscriptionTransaction): void $complete
      */
-    public function purchaseOffer(SubscriptionProduct $product, SubscriptionOffer $offer, Closure $complete): int
-    {
-        return $this->purchase($product->identifier, $complete, $offer->offerToken, $offer->billingPlan);
+    public function purchaseOffer(
+        SubscriptionProduct $product,
+        SubscriptionOffer $offer,
+        Closure $complete,
+        string $accountToken = '',
+    ): int {
+        return $this->purchase($product->identifier, $complete, $offer->offerToken, $offer->billingPlan, $accountToken);
     }
 
     /** @param Closure(list<SubscriptionTransaction>): void $complete */
@@ -294,7 +309,25 @@ final class Subscriptions
             self::string($row, 'transactionId'),
             self::string($row, 'verification'),
             SubscriptionPurchaseState::tryFrom(self::int($row, 'state')) ?? SubscriptionPurchaseState::Failed,
+            accountToken: strtolower(self::string($row, 'accountToken')),
         );
+    }
+
+    /**
+     * The App Store only takes a UUID as appAccountToken, so both platforms
+     * get one (36 characters, under Play's 64-character limit), lowercase as
+     * Apple's server API reports it.
+     */
+    private static function accountToken(string $token): string
+    {
+        if ($token === '') {
+            return '';
+        }
+        if (preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/Di', $token) !== 1) {
+            throw new InvalidArgumentException('The account token must be a UUID (8-4-4-4-12 hexadecimal digits).');
+        }
+
+        return strtolower($token);
     }
 
     /** @return list<array<array-key, mixed>> */

@@ -148,14 +148,37 @@ $bought = null;
 $request = $subscriptions->purchase('pro', static function (SubscriptionTransaction $transaction) use (&$bought): void {
     $bought = $transaction;
 });
-$assert(Wire::decodeMap($lastCall()['payload']) === $sorted(['productId' => 'pro', 'offerToken' => '', 'billingPlan' => 0]), 'purchase($id) must not ask for a billing plan.');
+$assert(Wire::decodeMap($lastCall()['payload']) === $sorted(['productId' => 'pro', 'offerToken' => '', 'billingPlan' => 0, 'accountToken' => '']), 'purchase($id) must not ask for a billing plan or an account.');
 Runtime::dispatchModuleResult($request, ModuleResultStatus::Success->value, Wire::map(['productId' => 'pro', 'transactionId' => '42', 'verification' => 'jws', 'state' => 1]));
-$assert($bought instanceof SubscriptionTransaction && $bought->state === SubscriptionPurchaseState::Purchased && $bought->transactionIdentifier === '42' && $bought->message === null, 'A purchase must decode the transaction.');
+$assert($bought instanceof SubscriptionTransaction && $bought->state === SubscriptionPurchaseState::Purchased && $bought->transactionIdentifier === '42' && $bought->message === null && $bought->accountToken === '', 'A purchase must decode the transaction (a 0.2 host sends no account token).');
 
 $subscriptions->purchaseOffer($ios[0], $monthly, static fn () => null);
-$assert(Wire::decodeMap($lastCall()['payload']) === $sorted(['productId' => 'pro.yearly', 'offerToken' => '', 'billingPlan' => 2]), 'purchaseOffer() must ask iOS for the monthly plan.');
+$assert(Wire::decodeMap($lastCall()['payload']) === $sorted(['productId' => 'pro.yearly', 'offerToken' => '', 'billingPlan' => 2, 'accountToken' => '']), 'purchaseOffer() must ask iOS for the monthly plan.');
 $subscriptions->purchaseOffer($android[0], $installments, static fn () => null);
-$assert(Wire::decodeMap($lastCall()['payload']) === $sorted(['productId' => 'pro', 'offerToken' => 'token-annual-installments', 'billingPlan' => 0]), 'purchaseOffer() must pass the Play offer token.');
+$assert(Wire::decodeMap($lastCall()['payload']) === $sorted(['productId' => 'pro', 'offerToken' => 'token-annual-installments', 'billingPlan' => 0, 'accountToken' => '']), 'purchaseOffer() must pass the Play offer token.');
+
+// The account token: a UUID, sent lowercase to both stores, read back from the
+// transaction (purchase, restore and updates share transactionFrom()).
+$account = '6F2C1B9E-3A4D-4E5F-8A7B-1C2D3E4F5A6B';
+$bound = null;
+$request = $subscriptions->purchase('pro', static function (SubscriptionTransaction $transaction) use (&$bound): void {
+    $bound = $transaction;
+}, accountToken: $account);
+$assert(Wire::decodeMap($lastCall()['payload']) === $sorted(['productId' => 'pro', 'offerToken' => '', 'billingPlan' => 0, 'accountToken' => strtolower($account)]), 'purchase() must send the account token, lowercase.');
+Runtime::dispatchModuleResult($request, ModuleResultStatus::Success->value, Wire::map(['productId' => 'pro', 'transactionId' => '43', 'verification' => 'jws', 'state' => 1, 'accountToken' => $account]));
+$assert($bound instanceof SubscriptionTransaction && $bound->accountToken === strtolower($account), 'The transaction must carry the account token back, lowercase.');
+$subscriptions->purchaseOffer($android[0], $installments, static fn () => null, strtolower($account));
+$assert(Wire::decodeMap($lastCall()['payload'])['accountToken'] === strtolower($account), 'purchaseOffer() must pass the account token.');
+$before = TestDiagnostics::$moduleCall;
+foreach (['user@example.com', '42', '6f2c1b9e3a4d4e5f8a7b1c2d3e4f5a6b', '6f2c1b9e-3a4d-4e5f-8a7b-1c2d3e4f5a6b'."\n", '{6f2c1b9e-3a4d-4e5f-8a7b-1c2d3e4f5a6b}', str_repeat('a', 65)] as $invalid) {
+    try {
+        $subscriptions->purchase('pro', static fn () => null, accountToken: $invalid);
+        $assert(false, 'A non-UUID account token must be rejected: '.json_encode($invalid));
+    } catch (InvalidArgumentException $error) {
+        $assert(str_contains($error->getMessage(), 'UUID'), 'The account token error must say a UUID is expected.');
+    }
+}
+$assert(TestDiagnostics::$moduleCall === $before, 'A rejected account token must not reach the host.');
 
 $failed = null;
 $request = $subscriptions->purchase('pro', static function (SubscriptionTransaction $transaction) use (&$failed): void {
@@ -181,12 +204,14 @@ $restored = null;
 $request = $subscriptions->restore(static function (array $transactions) use (&$restored): void {
     $restored = $transactions;
 });
-Runtime::dispatchModuleResult($request, ModuleResultStatus::Success->value, Wire::map(['json' => '[{"productId":"pro","transactionId":"1","verification":"v","state":5},{"productId":"pro","transactionId":"2","verification":"v","state":99}]']));
+Runtime::dispatchModuleResult($request, ModuleResultStatus::Success->value, Wire::map(['json' => '[{"productId":"pro","transactionId":"1","verification":"v","state":5,"accountToken":"6f2c1b9e-3a4d-4e5f-8a7b-1c2d3e4f5a6b"},{"productId":"pro","transactionId":"2","verification":"v","state":99}]']));
 $assert(
     is_array($restored)
         && $restored[0]->state === SubscriptionPurchaseState::Revoked
-        && $restored[1]->state === SubscriptionPurchaseState::Failed,
-    'restore() must map unknown states to Failed.',
+        && $restored[1]->state === SubscriptionPurchaseState::Failed
+        && $restored[0]->accountToken === '6f2c1b9e-3a4d-4e5f-8a7b-1c2d3e4f5a6b'
+        && $restored[1]->accountToken === '',
+    'restore() must map unknown states to Failed and keep each account token.',
 );
 
 // onTransactionUpdate(): watch, then each update re-arms the next read.

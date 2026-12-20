@@ -12,6 +12,8 @@ final readonly class SubscriptionTransaction
         public string $verification,
         public SubscriptionPurchaseState $state,
         public ?string $message = null,
+        /** The account token passed to purchase(); empty when none was. */
+        public string $accountToken = '',
     ) {
     }
 }

@@ -81,7 +81,10 @@ public final class SubscriptionsModule: NativeModule, ClosableNativeModule, @unc
         Task {
             do {
                 let id = try values.text("productId")
-                let options = try Self.purchaseOptions(billingPlan: values.integer("billingPlan"))
+                var options = try Self.purchaseOptions(billingPlan: values.integer("billingPlan"))
+                if let account = try SubscriptionsCatalog.accountToken(values.optionalText("accountToken")) {
+                    options.insert(.appAccountToken(account))
+                }
                 guard let product = try await Product.products(for: [id]).first else {
                     throw StoreError.notFound
                 }
@@ -118,6 +121,7 @@ public final class SubscriptionsModule: NativeModule, ClosableNativeModule, @unc
                             "transactionId": String(transaction.id),
                             "verification": entitlement.jwsRepresentation,
                             "state": Self.purchased,
+                            "accountToken": SubscriptionsCatalog.accountText(transaction.appAccountToken),
                         ])
                     }
                 }
@@ -268,6 +272,7 @@ public final class SubscriptionsModule: NativeModule, ClosableNativeModule, @unc
             "transactionId": .text(String(transaction.id)),
             "verification": .text(jws),
             "state": .integer(state),
+            "accountToken": .text(SubscriptionsCatalog.accountText(transaction.appAccountToken)),
         ]
     }
 
@@ -304,6 +309,11 @@ private extension Dictionary where Key == String, Value == WireValue {
     func text(_ key: String) throws -> String {
         guard case let .text(value)? = self[key] else { throw StoreError.notFound }
         return value
+    }
+
+    func optionalText(_ key: String) -> String {
+        if case let .text(value)? = self[key] { return value }
+        return ""
     }
 
     func integer(_ key: String) -> Int64 {
