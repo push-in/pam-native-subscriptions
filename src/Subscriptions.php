@@ -128,10 +128,16 @@ final class Subscriptions
      * the last few updates that arrive before this call are delivered to the
      * first listener. Verify and acknowledge them like a purchase.
      *
+     * An exception thrown by the listener does not stop the updates: the next
+     * one is still delivered. If the platform cannot start the updates (an
+     * older host without the method, for example), $onError receives the
+     * reason; without $onError it is reported as a module error.
+     *
      * @param Closure(SubscriptionTransaction): void $listener
+     * @param (Closure(string): void)|null $onError
      * @return int Pass to stopTransactionUpdates().
      */
-    public function onTransactionUpdate(Closure $listener): int
+    public function onTransactionUpdate(Closure $listener, ?Closure $onError = null): int
     {
         $id = self::$nextListener++;
         self::$listeners[$id] = ['listener' => $listener, 'native' => null];
@@ -139,7 +145,7 @@ final class Subscriptions
             self::MODULE,
             'watch',
             [],
-            static function (NativeModuleResult $result) use ($id): void {
+            static function (NativeModuleResult $result) use ($id, $onError): void {
                 $native = (int) ($result->succeeded() ? ($result->values()['subscription'] ?? 0) : 0);
                 if (!isset(self::$listeners[$id])) {
                     // Stopped before the platform answered.
@@ -151,7 +157,14 @@ final class Subscriptions
                 }
                 if ($native <= 0) {
                     unset(self::$listeners[$id]);
-                    throw new RuntimeException('Subscription updates failed to start: '.$result->message());
+                    $reason = 'Subscription updates failed to start: '.$result->message();
+                    if ($onError !== null) {
+                        $onError($reason);
+
+                        return;
+                    }
+
+                    throw new RuntimeException($reason);
                 }
                 self::$listeners[$id]['native'] = $native;
                 self::next($id);
@@ -191,8 +204,13 @@ final class Subscriptions
 
                     return;
                 }
-                ($entry['listener'])(self::transactionFrom($result->values()));
-                self::next($id);
+                try {
+                    ($entry['listener'])(self::transactionFrom($result->values()));
+                } finally {
+                    // A listener that throws (its server call failed, say)
+                    // must not lose the renewals and refunds that follow.
+                    self::next($id);
+                }
             },
         );
     }

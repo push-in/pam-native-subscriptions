@@ -14,7 +14,8 @@
   each monthly payment of a billing plan), refunds and revocations (new
   `SubscriptionPurchaseState::Revoked`), purchases finished elsewhere, and Google Play
   purchases that leave the pending state. iOS listens to `Transaction.updates` from app
-  start.
+  start. A listener that throws keeps receiving the next updates, and an optional
+  `onError` callback receives the reason when the platform cannot start them.
 - Fix: a purchase that failed on the device never called the callback (the PHP side
   decoded the failure message as a wire map and reported "Wire payload is truncated.").
   It now completes as `Failed` with the store's message, and `restore()` maps unknown

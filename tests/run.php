@@ -224,4 +224,51 @@ $assert($lastCall() === $closedNext, 'A channel closed by the host must not re-a
 $subscriptions->stopTransactionUpdates($closed);
 $assert($lastCall() === $closedNext, 'Stopping a listener the host already closed must not call the host.');
 
+// A listener that throws (its server call failed) must keep receiving updates.
+$received = [];
+$throwing = $subscriptions->onTransactionUpdate(static function (SubscriptionTransaction $transaction) use (&$received): void {
+    $received[] = $transaction->transactionIdentifier;
+    if (count($received) === 1) {
+        throw new RuntimeException('server verify failed');
+    }
+});
+Runtime::dispatchModuleResult($lastCall()['requestId'], ModuleResultStatus::Success->value, Wire::map(['subscription' => 21]));
+$firstRead = $lastCall();
+$errorsBefore = count(TestDiagnostics::$messages);
+Runtime::dispatchModuleResult($firstRead['requestId'], ModuleResultStatus::Success->value, Wire::map(['productId' => 'pro', 'transactionId' => 'A', 'verification' => 'v', 'state' => 1]));
+$reArmed = $lastCall();
+$assert(
+    $reArmed['method'] === 'next' && $reArmed['requestId'] !== $firstRead['requestId'] && Wire::decodeMap($reArmed['payload']) === ['subscription' => 21],
+    'A listener that throws must still re-arm the next read.',
+);
+$assert(
+    count(TestDiagnostics::$messages) === $errorsBefore + 1 && str_contains(end(TestDiagnostics::$messages), 'server verify failed'),
+    'The listener exception must still be reported as a module error.',
+);
+Runtime::dispatchModuleResult($reArmed['requestId'], ModuleResultStatus::Success->value, Wire::map(['productId' => 'pro', 'transactionId' => 'B', 'verification' => 'v', 'state' => 1]));
+$assert($received === ['A', 'B'], 'The update after a throwing call must reach the listener.');
+$subscriptions->stopTransactionUpdates($throwing);
+
+// A watch the platform cannot start reaches $onError, or a module error without it.
+// (The harness never boots a screen, so a callback that returns also logs
+// "not booted"; count only the start failures.)
+$startFailures = static fn (): int => count(array_filter(TestDiagnostics::$messages, static fn (string $m): bool => str_contains($m, 'Subscription updates failed to start')));
+$startErrors = [];
+$subscriptions->onTransactionUpdate(static fn () => null, static function (string $reason) use (&$startErrors): void {
+    $startErrors[] = $reason;
+});
+$failedWatch = $lastCall();
+$failuresBefore = $startFailures();
+Runtime::dispatchModuleResult($failedWatch['requestId'], ModuleResultStatus::Failure->value, 'Unknown method watch');
+$assert(
+    count($startErrors) === 1 && str_contains($startErrors[0], 'Unknown method watch') && $startFailures() === $failuresBefore && $lastCall() === $failedWatch,
+    'A watch that fails to start must call $onError once, without a module error or a read.',
+);
+$subscriptions->onTransactionUpdate(static fn () => null);
+Runtime::dispatchModuleResult($lastCall()['requestId'], ModuleResultStatus::Failure->value, 'Unknown method watch');
+$assert(
+    $startFailures() === $failuresBefore + 1,
+    'Without $onError, a watch that fails to start must be reported as a module error.',
+);
+
 echo "pam-native-subscriptions: {$tests} assertions passed\n";

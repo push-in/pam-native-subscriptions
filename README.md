@@ -138,11 +138,19 @@ $subscriptions->products(['pro.yearly'], function (array $products) use ($subscr
 Some transactions do not answer a `purchase()` call: each monthly payment of an App Store billing plan, renewals, refunds and revocations (`SubscriptionPurchaseState::Revoked`), a purchase finished on another device, and a Google Play purchase that leaves the pending state. Listen to them once, early in the app:
 
 ```php
-$listener = $subscriptions->onTransactionUpdate(function ($transaction): void {
-    sendToYourBackend($transaction->verification); // verify, update the entitlement, then acknowledge()
-});
+$listener = $subscriptions->onTransactionUpdate(
+    function ($transaction): void {
+        sendToYourBackend($transaction->verification); // verify, update the entitlement, then acknowledge()
+    },
+    onError: function (string $reason): void {
+        // The platform could not start the updates (for example, an app on an older PAM Native host).
+        error_log($reason);
+    },
+);
 // $subscriptions->stopTransactionUpdates($listener);
 ```
+
+If the listener throws (your backend was unreachable, say), the exception is reported as a module error and the next update still arrives; `restore()` at the next sign-in recovers the one that failed. Without `onError`, a start failure is reported as a module error too, which your code cannot catch around `onTransactionUpdate()`.
 
 On iOS the plugin listens to `Transaction.updates` from app start, so the last four updates that arrive before the first listener are delivered to it. Google Play does not report renewals to the device: use Real-time developer notifications on your server for them. Updates are a live signal; your server and `restore()` remain the source of truth.
 
