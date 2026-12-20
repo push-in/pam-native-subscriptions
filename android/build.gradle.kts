@@ -29,8 +29,6 @@ dependencies {
     // ComponentActivity comes from the PAM Native host (androidx.fragment).
     compileOnly("androidx.activity:activity:1.8.1")
     testImplementation("junit:junit:4.13.2")
-    // android.jar only has stubs of org.json; the JVM tests need the real one.
-    testImplementation("org.json:json:20250517")
 }
 
 // Keep framework sources read-only: plugin-api outputs live in this harness.

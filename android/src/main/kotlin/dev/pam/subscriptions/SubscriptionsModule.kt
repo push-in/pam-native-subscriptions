@@ -85,7 +85,7 @@ class SubscriptionsModule(context: Context) : NativeModule, PurchasesUpdatedList
                 completion.fail(result.debugMessage)
                 return@queryProductDetailsAsync
             }
-            val rows = SubscriptionsContract.productRows(details.productDetailsList.map(::productRow))
+            val rows = JSONArray(SubscriptionsContract.productRows(details.productDetailsList.map(::productRow)))
             completion.ok(mapOf("json" to WireValue.Text(rows.toString())))
         }
     }

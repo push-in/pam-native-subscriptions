@@ -3,8 +3,6 @@ package dev.pam.subscriptions
 import dev.pam.nativeapp.modules.ModuleCompletion
 import dev.pam.nativeapp.modules.ModuleResultStatus
 import java.io.File
-import org.json.JSONArray
-import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -36,7 +34,7 @@ class SubscriptionsContractTest {
             listOf(ProductRow("pro", "Pro (Example)", "Every feature", listOf(installments, trial))),
         )
 
-        val expected = JSONArray(File("../tests/fixtures/android-products.json").readText())
+        val expected = Json(fixture("android-products.json").readText()).value()
         assertEquals(plain(expected), plain(rows))
     }
 
@@ -44,11 +42,7 @@ class SubscriptionsContractTest {
     fun aProductWithoutOffersKeepsItsLegacyRow() {
         val rows = SubscriptionsContract.productRows(listOf(ProductRow("pro", "Pro", "All", emptyList())))
 
-        assertEquals(1, rows.length())
-        val row = rows.getJSONObject(0)
-        assertEquals("", row.getString("price"))
-        assertEquals("", row.getString("offerToken"))
-        assertEquals(0, row.getJSONArray("offers").length())
+        assertEquals(listOf(mapOf("id" to "pro", "title" to "Pro", "description" to "All", "price" to "", "offerToken" to "", "offers" to emptyList<Any>())), rows)
     }
 
     @Test
@@ -93,12 +87,101 @@ class SubscriptionsContractTest {
         assertEquals(ModuleResultStatus.FAILURE, read(updates, updates.watch()).first)
     }
 
-    /** JSON as plain lists and maps, so the comparison ignores key order. */
+    /** Numbers as Long, so Int and Long fields compare with the parsed fixture. */
     private fun plain(value: Any?): Any? = when (value) {
-        is JSONArray -> (0 until value.length()).map { plain(value.get(it)) }
-        is JSONObject -> value.keys().asSequence().associateWith { plain(value.get(it)) }
+        is List<*> -> value.map(::plain)
+        is Map<*, *> -> value.mapValues { plain(it.value) }
         is Number -> value.toLong()
         else -> value
+    }
+
+    /** The fixture from the plugin root, whether Gradle runs in android/ or in a generated harness. */
+    private fun fixture(name: String): File =
+        generateSequence(File("").absoluteFile) { it.parentFile }
+            .map { File(it, "tests/fixtures/$name") }
+            .firstOrNull(File::isFile)
+            ?: error("tests/fixtures/$name not found above ${File("").absolutePath}")
+
+    /** Minimal JSON reader for the fixtures: the plugin harness gives tests only JUnit and android.jar stubs. */
+    private class Json(private val text: String) {
+        private var at = 0
+
+        fun value(): Any? {
+            skip()
+            return when (text[at]) {
+                '{' -> obj()
+                '[' -> array()
+                '"' -> string()
+                't' -> literal("true", true)
+                'f' -> literal("false", false)
+                'n' -> literal("null", null)
+                else -> number()
+            }
+        }
+
+        private fun obj(): Map<String, Any?> {
+            val map = LinkedHashMap<String, Any?>()
+            at++
+            skip()
+            if (text[at] == '}') return map.also { at++ }
+            while (true) {
+                skip()
+                val key = string()
+                skip()
+                check(text[at++] == ':')
+                map[key] = value()
+                skip()
+                if (text[at++] == '}') return map
+            }
+        }
+
+        private fun array(): List<Any?> {
+            val list = ArrayList<Any?>()
+            at++
+            skip()
+            if (text[at] == ']') return list.also { at++ }
+            while (true) {
+                list.add(value())
+                skip()
+                if (text[at++] == ']') return list
+            }
+        }
+
+        private fun string(): String {
+            check(text[at++] == '"')
+            val out = StringBuilder()
+            while (text[at] != '"') {
+                val c = text[at++]
+                if (c != '\\') {
+                    out.append(c)
+                    continue
+                }
+                when (val e = text[at++]) {
+                    'u' -> out.append(text.substring(at, at + 4).toInt(16).toChar()).also { at += 4 }
+                    'n' -> out.append('\n')
+                    't' -> out.append('\t')
+                    else -> out.append(e)
+                }
+            }
+            at++
+            return out.toString()
+        }
+
+        private fun number(): Long {
+            val start = at
+            while (at < text.length && (text[at] == '-' || text[at].isDigit())) at++
+            return text.substring(start, at).toLong()
+        }
+
+        private fun literal(word: String, value: Any?): Any? {
+            check(text.startsWith(word, at))
+            at += word.length
+            return value
+        }
+
+        private fun skip() {
+            while (at < text.length && text[at].isWhitespace()) at++
+        }
     }
 
     private fun read(updates: TransactionUpdates, id: Int): Pair<ModuleResultStatus, ByteArray> {

@@ -2,3 +2,4 @@
 composer.lock
 /android/build/
 /android/.gradle/
+/.pam-native/

@@ -1,8 +1,5 @@
 package dev.pam.subscriptions
 
-import org.json.JSONArray
-import org.json.JSONObject
-
 /** One Play Billing pricing phase, as `ProductDetails.PricingPhase` reports it. */
 internal data class PhaseRow(
     val formattedPrice: String,
@@ -36,7 +33,8 @@ internal data class ProductRow(
 )
 
 /**
- * The `products` wire rows, kept free of Play Billing types so the JVM tests
+ * The `products` wire rows as plain lists and maps (the module serializes them
+ * with org.json), kept free of Play Billing and org.json types so the JVM tests
  * check them against the same recorded payloads as the PHP contract.
  */
 internal object SubscriptionsContract {
@@ -45,51 +43,45 @@ internal object SubscriptionsContract {
      * (last) phase and `offers` holds that row's offer. A product without
      * offers still gets one row.
      */
-    fun productRows(products: List<ProductRow>): JSONArray {
-        val rows = JSONArray()
-        for (product in products) {
-            if (product.offers.isEmpty()) {
-                rows.put(row(product, null))
-            } else {
-                product.offers.forEach { rows.put(row(product, it)) }
-            }
+    fun productRows(products: List<ProductRow>): List<Map<String, Any>> =
+        products.flatMap { product ->
+            if (product.offers.isEmpty()) listOf(row(product, null)) else product.offers.map { row(product, it) }
         }
-        return rows
-    }
 
-    private fun row(product: ProductRow, offer: OfferRow?): JSONObject =
-        JSONObject()
-            .put("id", product.id)
-            .put("title", product.title)
-            .put("description", product.description)
-            .put("price", offer?.phases?.lastOrNull()?.formattedPrice.orEmpty())
-            .put("offerToken", offer?.offerToken.orEmpty())
-            .put("offers", JSONArray().apply { offer?.let { put(offer(it)) } })
+    private fun row(product: ProductRow, offer: OfferRow?): Map<String, Any> =
+        linkedMapOf(
+            "id" to product.id,
+            "title" to product.title,
+            "description" to product.description,
+            "price" to offer?.phases?.lastOrNull()?.formattedPrice.orEmpty(),
+            "offerToken" to offer?.offerToken.orEmpty(),
+            "offers" to listOfNotNull(offer?.let(::offer)),
+        )
 
-    private fun offer(offer: OfferRow): JSONObject {
-        val value = JSONObject()
-            .put("offerToken", offer.offerToken)
-            .put("basePlanId", offer.basePlanId)
-            .put("offerId", offer.offerId)
-            .put("tags", JSONArray(offer.tags))
-            .put("phases", JSONArray().apply { offer.phases.forEach { put(phase(it)) } })
+    private fun offer(offer: OfferRow): Map<String, Any> {
+        val value = linkedMapOf<String, Any>(
+            "offerToken" to offer.offerToken,
+            "basePlanId" to offer.basePlanId,
+            "offerId" to offer.offerId,
+            "tags" to offer.tags,
+            "phases" to offer.phases.map(::phase),
+        )
         offer.installment?.let {
-            value.put(
-                "installment",
-                JSONObject()
-                    .put("commitmentPaymentsCount", it.commitmentPaymentsCount)
-                    .put("subsequentCommitmentPaymentsCount", it.subsequentCommitmentPaymentsCount),
+            value["installment"] = linkedMapOf(
+                "commitmentPaymentsCount" to it.commitmentPaymentsCount,
+                "subsequentCommitmentPaymentsCount" to it.subsequentCommitmentPaymentsCount,
             )
         }
         return value
     }
 
-    private fun phase(phase: PhaseRow): JSONObject =
-        JSONObject()
-            .put("formattedPrice", phase.formattedPrice)
-            .put("priceAmountMicros", phase.priceAmountMicros)
-            .put("priceCurrencyCode", phase.priceCurrencyCode)
-            .put("billingPeriod", phase.billingPeriod)
-            .put("billingCycleCount", phase.billingCycleCount)
-            .put("recurrenceMode", phase.recurrenceMode)
+    private fun phase(phase: PhaseRow): Map<String, Any> =
+        linkedMapOf(
+            "formattedPrice" to phase.formattedPrice,
+            "priceAmountMicros" to phase.priceAmountMicros,
+            "priceCurrencyCode" to phase.priceCurrencyCode,
+            "billingPeriod" to phase.billingPeriod,
+            "billingCycleCount" to phase.billingCycleCount,
+            "recurrenceMode" to phase.recurrenceMode,
+        )
 }
