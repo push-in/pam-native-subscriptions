@@ -1,0 +1,192 @@
+package dev.pam.subscriptions
+
+import dev.pam.nativeapp.modules.ModuleCompletion
+import dev.pam.nativeapp.modules.ModuleResultStatus
+import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SubscriptionsContractTest {
+    /** The rows PHP decodes in tests/run.php, from the same recorded Play payload. */
+    @Test
+    fun productRowsMatchTheRecordedPlayPayload() {
+        val installments = OfferRow(
+            offerToken = "token-annual-installments",
+            basePlanId = "annual-installments",
+            offerId = "",
+            tags = emptyList(),
+            phases = listOf(PhaseRow("R$ 19,90", 19_900_000, "BRL", "P1M", 0, 1)),
+            installment = InstallmentRow(12, 12),
+        )
+        val trial = OfferRow(
+            offerToken = "token-monthly-trial",
+            basePlanId = "monthly",
+            offerId = "trial-7d",
+            tags = listOf("trial"),
+            phases = listOf(
+                PhaseRow("Free", 0, "BRL", "P1W", 1, 2),
+                PhaseRow("R$ 24,90", 24_900_000, "BRL", "P1M", 0, 1),
+            ),
+            installment = null,
+        )
+        val rows = SubscriptionsContract.productRows(
+            listOf(ProductRow("pro", "Pro (Example)", "Every feature", listOf(installments, trial))),
+        )
+
+        val expected = Json(fixture("android-products.json").readText()).value()
+        assertEquals(plain(expected), plain(rows))
+    }
+
+    @Test
+    fun aProductWithoutOffersKeepsItsLegacyRow() {
+        val rows = SubscriptionsContract.productRows(listOf(ProductRow("pro", "Pro", "All", emptyList())))
+
+        assertEquals(listOf(mapOf("id" to "pro", "title" to "Pro", "description" to "All", "price" to "", "offerToken" to "", "offers" to emptyList<Any>())), rows)
+    }
+
+    @Test
+    fun updatesBeforeTheFirstListenerAreKeptForIt() {
+        val updates = TransactionUpdates()
+        (1..6).forEach { updates.offer(byteArrayOf(it.toByte())) }
+
+        val id = updates.watch()
+        val received = (1..4).map { read(updates, id) }
+
+        assertEquals(listOf(3, 4, 5, 6), received.map { it.second.single().toInt() })
+        assertTrue(received.all { it.first == ModuleResultStatus.SUCCESS })
+    }
+
+    @Test
+    fun everyListenerReceivesLiveUpdatesAndStopClosesOnlyItsChannel() {
+        val updates = TransactionUpdates()
+        val first = updates.watch()
+        val second = updates.watch()
+
+        updates.offer(byteArrayOf(7))
+        assertEquals(7, read(updates, first).second.single().toInt())
+        assertEquals(7, read(updates, second).second.single().toInt())
+
+        updates.stop(first)
+        assertEquals(ModuleResultStatus.FAILURE, read(updates, first).first)
+        updates.offer(byteArrayOf(8))
+        assertEquals(8, read(updates, second).second.single().toInt())
+    }
+
+    @Test
+    fun closeFailsPendingReadsAndLaterWatches() {
+        val updates = TransactionUpdates()
+        val id = updates.watch()
+        var pending: ModuleResultStatus? = null
+        updates.next(id) { status, _ -> pending = status }
+
+        updates.close()
+        updates.offer(byteArrayOf(1))
+
+        assertEquals(ModuleResultStatus.FAILURE, pending)
+        assertEquals(ModuleResultStatus.FAILURE, read(updates, updates.watch()).first)
+    }
+
+    /** Numbers as Long, so Int and Long fields compare with the parsed fixture. */
+    private fun plain(value: Any?): Any? = when (value) {
+        is List<*> -> value.map(::plain)
+        is Map<*, *> -> value.mapValues { plain(it.value) }
+        is Number -> value.toLong()
+        else -> value
+    }
+
+    /** The fixture from the plugin root, whether Gradle runs in android/ or in a generated harness. */
+    private fun fixture(name: String): File =
+        generateSequence(File("").absoluteFile) { it.parentFile }
+            .map { File(it, "tests/fixtures/$name") }
+            .firstOrNull(File::isFile)
+            ?: error("tests/fixtures/$name not found above ${File("").absolutePath}")
+
+    /** Minimal JSON reader for the fixtures: the plugin harness gives tests only JUnit and android.jar stubs. */
+    private class Json(private val text: String) {
+        private var at = 0
+
+        fun value(): Any? {
+            skip()
+            return when (text[at]) {
+                '{' -> obj()
+                '[' -> array()
+                '"' -> string()
+                't' -> literal("true", true)
+                'f' -> literal("false", false)
+                'n' -> literal("null", null)
+                else -> number()
+            }
+        }
+
+        private fun obj(): Map<String, Any?> {
+            val map = LinkedHashMap<String, Any?>()
+            at++
+            skip()
+            if (text[at] == '}') return map.also { at++ }
+            while (true) {
+                skip()
+                val key = string()
+                skip()
+                check(text[at++] == ':')
+                map[key] = value()
+                skip()
+                if (text[at++] == '}') return map
+            }
+        }
+
+        private fun array(): List<Any?> {
+            val list = ArrayList<Any?>()
+            at++
+            skip()
+            if (text[at] == ']') return list.also { at++ }
+            while (true) {
+                list.add(value())
+                skip()
+                if (text[at++] == ']') return list
+            }
+        }
+
+        private fun string(): String {
+            check(text[at++] == '"')
+            val out = StringBuilder()
+            while (text[at] != '"') {
+                val c = text[at++]
+                if (c != '\\') {
+                    out.append(c)
+                    continue
+                }
+                when (val e = text[at++]) {
+                    'u' -> out.append(text.substring(at, at + 4).toInt(16).toChar()).also { at += 4 }
+                    'n' -> out.append('\n')
+                    't' -> out.append('\t')
+                    else -> out.append(e)
+                }
+            }
+            at++
+            return out.toString()
+        }
+
+        private fun number(): Long {
+            val start = at
+            while (at < text.length && (text[at] == '-' || text[at].isDigit())) at++
+            return text.substring(start, at).toLong()
+        }
+
+        private fun literal(word: String, value: Any?): Any? {
+            check(text.startsWith(word, at))
+            at += word.length
+            return value
+        }
+
+        private fun skip() {
+            while (at < text.length && text[at].isWhitespace()) at++
+        }
+    }
+
+    private fun read(updates: TransactionUpdates, id: Int): Pair<ModuleResultStatus, ByteArray> {
+        var result: Pair<ModuleResultStatus, ByteArray>? = null
+        updates.next(id, ModuleCompletion { status, payload -> result = status to payload })
+        return checkNotNull(result) { "the read did not complete synchronously" }
+    }
+}

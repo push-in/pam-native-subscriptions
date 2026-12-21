@@ -1,0 +1,40 @@
+[
+  {
+    "id": "pro",
+    "title": "Pro (Example)",
+    "description": "Every feature",
+    "price": "R$ 19,90",
+    "offerToken": "token-annual-installments",
+    "offers": [
+      {
+        "offerToken": "token-annual-installments",
+        "basePlanId": "annual-installments",
+        "offerId": "",
+        "tags": [],
+        "phases": [
+          {"formattedPrice": "R$ 19,90", "priceAmountMicros": 19900000, "priceCurrencyCode": "BRL", "billingPeriod": "P1M", "billingCycleCount": 0, "recurrenceMode": 1}
+        ],
+        "installment": {"commitmentPaymentsCount": 12, "subsequentCommitmentPaymentsCount": 12}
+      }
+    ]
+  },
+  {
+    "id": "pro",
+    "title": "Pro (Example)",
+    "description": "Every feature",
+    "price": "R$ 24,90",
+    "offerToken": "token-monthly-trial",
+    "offers": [
+      {
+        "offerToken": "token-monthly-trial",
+        "basePlanId": "monthly",
+        "offerId": "trial-7d",
+        "tags": ["trial"],
+        "phases": [
+          {"formattedPrice": "Free", "priceAmountMicros": 0, "priceCurrencyCode": "BRL", "billingPeriod": "P1W", "billingCycleCount": 1, "recurrenceMode": 2},
+          {"formattedPrice": "R$ 24,90", "priceAmountMicros": 24900000, "priceCurrencyCode": "BRL", "billingPeriod": "P1M", "billingCycleCount": 0, "recurrenceMode": 1}
+        ]
+      }
+    ]
+  }
+]

@@ -1,20 +1,295 @@
 package dev.pam.subscriptions
+
 import android.content.Context
 import androidx.activity.ComponentActivity
-import com.android.billingclient.api.*
-import dev.pam.nativeapp.modules.*
-import dev.pam.nativeapp.protocol.*
+import com.android.billingclient.api.AcknowledgePurchaseParams
+import com.android.billingclient.api.BillingClient
+import com.android.billingclient.api.BillingClientStateListener
+import com.android.billingclient.api.BillingFlowParams
+import com.android.billingclient.api.BillingResult
+import com.android.billingclient.api.PendingPurchasesParams
+import com.android.billingclient.api.ProductDetails
+import com.android.billingclient.api.Purchase
+import com.android.billingclient.api.PurchasesUpdatedListener
+import com.android.billingclient.api.QueryProductDetailsParams
+import com.android.billingclient.api.QueryPurchasesParams
+import dev.pam.nativeapp.modules.ModuleCompletion
+import dev.pam.nativeapp.modules.ModuleResultStatus
+import dev.pam.nativeapp.modules.NativeModule
+import dev.pam.nativeapp.modules.WatchChannel
+import dev.pam.nativeapp.protocol.WireMap
+import dev.pam.nativeapp.protocol.WireValue
+import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONArray
-class SubscriptionsModule(context:Context):NativeModule,PurchasesUpdatedListener{
- private val activity=context as? ComponentActivity;private var purchaseCompletion:ModuleCompletion?=null
- private val client=BillingClient.newBuilder(context.applicationContext).setListener(this).enablePendingPurchases(PendingPurchasesParams.newBuilder().enableOneTimeProducts().build()).build()
- override fun invoke(method:String,payload:ByteArray,completion:ModuleCompletion){val values=runCatching{WireMap.decode(payload)}.getOrElse{completion.fail(it.message.orEmpty());return};ready(completion){when(method){"products"->products(values,completion);"purchase"->purchase(values,completion);"restore"->restore(completion);"acknowledge"->acknowledge(values,completion);else->completion.fail("Unknown method: $method")}}}
- private fun ready(completion:ModuleCompletion,action:()->Unit){if(client.isReady){action();return};client.startConnection(object:BillingClientStateListener{override fun onBillingServiceDisconnected(){};override fun onBillingSetupFinished(result:BillingResult){if(result.responseCode==BillingClient.BillingResponseCode.OK)action()else completion.fail(result.debugMessage)}})}
- private fun products(v:Map<String,WireValue>,completion:ModuleCompletion){val ids=JSONArray(v.text("ids"));val list=(0 until ids.length()).map{QueryProductDetailsParams.Product.newBuilder().setProductId(ids.getString(it)).setProductType(BillingClient.ProductType.SUBS).build()};client.queryProductDetailsAsync(QueryProductDetailsParams.newBuilder().setProductList(list).build()){result,details->if(result.responseCode!=BillingClient.BillingResponseCode.OK){completion.fail(result.debugMessage);return@queryProductDetailsAsync};val rows=JSONArray();for(product in details.productDetailsList){val offers=product.subscriptionOfferDetails.orEmpty();if(offers.isEmpty())rows.put(productRow(product,"",""));else for(offer in offers){val price=offer.pricingPhases.pricingPhaseList.lastOrNull()?.formattedPrice.orEmpty();rows.put(productRow(product,offer.offerToken,price))}};completion.ok(mapOf("json" to WireValue.Text(rows.toString())))}}
- private fun productRow(p:ProductDetails,token:String,price:String)=org.json.JSONObject().put("id",p.productId).put("title",p.title).put("description",p.description).put("price",price).put("offerToken",token)
- private fun purchase(v:Map<String,WireValue>,completion:ModuleCompletion){val a=activity;if(a==null){completion.fail("Subscriptions require an Activity context.");return};val id=v.text("productId");val requested=v.text("offerToken");val q=QueryProductDetailsParams.newBuilder().setProductList(listOf(QueryProductDetailsParams.Product.newBuilder().setProductId(id).setProductType(BillingClient.ProductType.SUBS).build())).build();client.queryProductDetailsAsync(q){result,details->val product=details.productDetailsList.firstOrNull();if(result.responseCode!=BillingClient.BillingResponseCode.OK||product==null){completion.fail(result.debugMessage.ifEmpty{"Product not found."});return@queryProductDetailsAsync};val offer=product.subscriptionOfferDetails.orEmpty().firstOrNull{requested.isEmpty()||it.offerToken==requested};if(offer==null){completion.fail("Subscription offer not found.");return@queryProductDetailsAsync};purchaseCompletion=completion;val params=BillingFlowParams.ProductDetailsParams.newBuilder().setProductDetails(product).setOfferToken(offer.offerToken).build();val launch=client.launchBillingFlow(a,BillingFlowParams.newBuilder().setProductDetailsParamsList(listOf(params)).build());if(launch.responseCode!=BillingClient.BillingResponseCode.OK){purchaseCompletion=null;completion.fail(launch.debugMessage)}}}
- override fun onPurchasesUpdated(result:BillingResult,purchases:MutableList<Purchase>?){val completion=purchaseCompletion?:return;purchaseCompletion=null;if(result.responseCode==BillingClient.BillingResponseCode.USER_CANCELED){completion.ok(transaction("","","",3));return};val p=purchases?.firstOrNull();if(result.responseCode!=BillingClient.BillingResponseCode.OK||p==null){completion.fail(result.debugMessage);return};completion.ok(transaction(p.products.firstOrNull().orEmpty(),p.orderId.orEmpty(),p.purchaseToken,if(p.purchaseState==Purchase.PurchaseState.PENDING)2 else 1))}
- private fun restore(completion:ModuleCompletion){client.queryPurchasesAsync(QueryPurchasesParams.newBuilder().setProductType(BillingClient.ProductType.SUBS).build()){result,purchases->if(result.responseCode!=BillingClient.BillingResponseCode.OK){completion.fail(result.debugMessage);return@queryPurchasesAsync};val rows=JSONArray();purchases.forEach{rows.put(org.json.JSONObject(transaction(it.products.firstOrNull().orEmpty(),it.orderId.orEmpty(),it.purchaseToken,if(it.purchaseState==Purchase.PurchaseState.PENDING)2 else 1).mapValues{x->when(val value=x.value){is WireValue.Text->value.value;is WireValue.Integer->value.value;else->""}}))};completion.ok(mapOf("json" to WireValue.Text(rows.toString())))}}
- private fun acknowledge(v:Map<String,WireValue>,completion:ModuleCompletion){client.acknowledgePurchase(AcknowledgePurchaseParams.newBuilder().setPurchaseToken(v.text("verification")).build()){if(it.responseCode==BillingClient.BillingResponseCode.OK)completion.ok()else completion.fail(it.debugMessage)}}
- private fun transaction(product:String,id:String,token:String,state:Long)=mapOf("productId" to WireValue.Text(product),"transactionId" to WireValue.Text(id),"verification" to WireValue.Text(token),"state" to WireValue.Integer(state));private fun Map<String,WireValue>.text(k:String)=(get(k)as?WireValue.Text)?.value.orEmpty();private fun ModuleCompletion.ok(v:Map<String,WireValue> = emptyMap())=complete(ModuleResultStatus.SUCCESS,WireMap.encode(v));private fun ModuleCompletion.fail(m:String)=complete(ModuleResultStatus.FAILURE,m.take(1024).toByteArray())
+import org.json.JSONObject
+
+class SubscriptionsModule(context: Context) : NativeModule, PurchasesUpdatedListener, AutoCloseable {
+    private val activity = context as? ComponentActivity
+    private val purchaseCompletion = AtomicReference<ModuleCompletion?>(null)
+    private val updates = TransactionUpdates()
+    private val client = BillingClient.newBuilder(context.applicationContext)
+        .setListener(this)
+        .enablePendingPurchases(PendingPurchasesParams.newBuilder().enableOneTimeProducts().build())
+        .build()
+
+    override fun invoke(method: String, payload: ByteArray, completion: ModuleCompletion) {
+        val values = runCatching { WireMap.decode(payload) }.getOrElse {
+            completion.fail(it.message.orEmpty())
+            return
+        }
+        when (method) {
+            // Updates only need the listener registered; a store that is not
+            // reachable yet still delivers them once the client connects.
+            "watch" -> {
+                ready(null) {}
+                completion.ok(mapOf("subscription" to WireValue.Integer(updates.watch().toLong())))
+            }
+            "next" -> updates.next(values.integer("subscription").toInt(), completion)
+            "stop" -> {
+                updates.stop(values.integer("subscription").toInt())
+                completion.ok()
+            }
+            "products" -> ready(completion) { products(values, completion) }
+            "purchase" -> ready(completion) { purchase(values, completion) }
+            "restore" -> ready(completion) { restore(completion) }
+            "acknowledge" -> ready(completion) { acknowledge(values, completion) }
+            else -> completion.fail("Unknown method: $method")
+        }
+    }
+
+    private fun ready(completion: ModuleCompletion?, action: () -> Unit) {
+        if (client.isReady) {
+            action()
+            return
+        }
+        client.startConnection(
+            object : BillingClientStateListener {
+                override fun onBillingServiceDisconnected() {}
+
+                override fun onBillingSetupFinished(result: BillingResult) {
+                    if (result.responseCode == BillingClient.BillingResponseCode.OK) {
+                        action()
+                    } else {
+                        completion?.fail(result.debugMessage)
+                    }
+                }
+            },
+        )
+    }
+
+    private fun products(values: Map<String, WireValue>, completion: ModuleCompletion) {
+        val ids = JSONArray(values.text("ids"))
+        val products = (0 until ids.length()).map { subscriptionProduct(ids.getString(it)) }
+        client.queryProductDetailsAsync(QueryProductDetailsParams.newBuilder().setProductList(products).build()) { result, details ->
+            if (result.responseCode != BillingClient.BillingResponseCode.OK) {
+                completion.fail(result.debugMessage)
+                return@queryProductDetailsAsync
+            }
+            val rows = JSONArray(SubscriptionsContract.productRows(details.productDetailsList.map(::productRow)))
+            completion.ok(mapOf("json" to WireValue.Text(rows.toString())))
+        }
+    }
+
+    private fun purchase(values: Map<String, WireValue>, completion: ModuleCompletion) {
+        val activity = activity ?: run {
+            completion.fail("Subscriptions require an Activity context.")
+            return
+        }
+        val id = values.text("productId")
+        val requested = values.text("offerToken")
+        val query = QueryProductDetailsParams.newBuilder().setProductList(listOf(subscriptionProduct(id))).build()
+        client.queryProductDetailsAsync(query) { result, details ->
+            val product = details.productDetailsList.firstOrNull()
+            if (result.responseCode != BillingClient.BillingResponseCode.OK || product == null) {
+                completion.fail(result.debugMessage.ifEmpty { "Product not found." })
+                return@queryProductDetailsAsync
+            }
+            val offer = product.subscriptionOfferDetails.orEmpty().firstOrNull { requested.isEmpty() || it.offerToken == requested }
+            if (offer == null) {
+                completion.fail("Subscription offer not found.")
+                return@queryProductDetailsAsync
+            }
+            purchaseCompletion.set(completion)
+            val params = BillingFlowParams.ProductDetailsParams.newBuilder()
+                .setProductDetails(product)
+                .setOfferToken(offer.offerToken)
+                .build()
+            val launch = client.launchBillingFlow(activity, BillingFlowParams.newBuilder().setProductDetailsParamsList(listOf(params)).build())
+            if (launch.responseCode != BillingClient.BillingResponseCode.OK && purchaseCompletion.compareAndSet(completion, null)) {
+                completion.fail(launch.debugMessage)
+            }
+        }
+    }
+
+    override fun onPurchasesUpdated(result: BillingResult, purchases: MutableList<Purchase>?) {
+        val completion = purchaseCompletion.getAndSet(null)
+        if (completion == null) {
+            // Not an answer to purchase(): a pending purchase that completed,
+            // or one finished outside the app while it runs.
+            if (result.responseCode == BillingClient.BillingResponseCode.OK) {
+                purchases.orEmpty().forEach { updates.offer(WireMap.encode(transaction(it))) }
+            }
+            return
+        }
+        if (result.responseCode == BillingClient.BillingResponseCode.USER_CANCELED) {
+            completion.ok(transaction("", "", "", STATE_CANCELLED))
+            return
+        }
+        val purchase = purchases?.firstOrNull()
+        if (result.responseCode != BillingClient.BillingResponseCode.OK || purchase == null) {
+            completion.fail(result.debugMessage)
+            return
+        }
+        completion.ok(transaction(purchase))
+    }
+
+    private fun restore(completion: ModuleCompletion) {
+        val params = QueryPurchasesParams.newBuilder().setProductType(BillingClient.ProductType.SUBS).build()
+        client.queryPurchasesAsync(params) { result, purchases ->
+            if (result.responseCode != BillingClient.BillingResponseCode.OK) {
+                completion.fail(result.debugMessage)
+                return@queryPurchasesAsync
+            }
+            val rows = JSONArray()
+            purchases.forEach { purchase ->
+                val row = JSONObject()
+                transaction(purchase).forEach { (key, value) ->
+                    row.put(key, (value as? WireValue.Text)?.value ?: (value as WireValue.Integer).value)
+                }
+                rows.put(row)
+            }
+            completion.ok(mapOf("json" to WireValue.Text(rows.toString())))
+        }
+    }
+
+    private fun acknowledge(values: Map<String, WireValue>, completion: ModuleCompletion) {
+        val params = AcknowledgePurchaseParams.newBuilder().setPurchaseToken(values.text("verification")).build()
+        client.acknowledgePurchase(params) {
+            if (it.responseCode == BillingClient.BillingResponseCode.OK) completion.ok() else completion.fail(it.debugMessage)
+        }
+    }
+
+    override fun close() {
+        purchaseCompletion.set(null)
+        updates.close()
+        client.endConnection()
+    }
+
+    private fun productRow(product: ProductDetails): ProductRow =
+        ProductRow(
+            id = product.productId,
+            title = product.title,
+            description = product.description,
+            offers = product.subscriptionOfferDetails.orEmpty().map { offer ->
+                OfferRow(
+                    offerToken = offer.offerToken,
+                    basePlanId = offer.basePlanId,
+                    offerId = offer.offerId.orEmpty(),
+                    tags = offer.offerTags,
+                    phases = offer.pricingPhases.pricingPhaseList.map {
+                        PhaseRow(it.formattedPrice, it.priceAmountMicros, it.priceCurrencyCode, it.billingPeriod, it.billingCycleCount, it.recurrenceMode)
+                    },
+                    installment = offer.installmentPlanDetails?.let {
+                        InstallmentRow(it.installmentPlanCommitmentPaymentsCount, it.subsequentInstallmentPlanCommitmentPaymentsCount)
+                    },
+                )
+            },
+        )
+
+    private fun subscriptionProduct(id: String) =
+        QueryProductDetailsParams.Product.newBuilder().setProductId(id).setProductType(BillingClient.ProductType.SUBS).build()
+
+    private fun transaction(purchase: Purchase) =
+        transaction(
+            purchase.products.firstOrNull().orEmpty(),
+            purchase.orderId.orEmpty(),
+            purchase.purchaseToken,
+            if (purchase.purchaseState == Purchase.PurchaseState.PENDING) STATE_PENDING else STATE_PURCHASED,
+        )
+
+    private fun transaction(product: String, id: String, token: String, state: Long) =
+        mapOf(
+            "productId" to WireValue.Text(product),
+            "transactionId" to WireValue.Text(id),
+            "verification" to WireValue.Text(token),
+            "state" to WireValue.Integer(state),
+        )
+
+    private fun Map<String, WireValue>.text(key: String) = (get(key) as? WireValue.Text)?.value.orEmpty()
+
+    private fun Map<String, WireValue>.integer(key: String) = (get(key) as? WireValue.Integer)?.value ?: 0L
+
+    private fun ModuleCompletion.ok(values: Map<String, WireValue> = emptyMap()) =
+        complete(ModuleResultStatus.SUCCESS, WireMap.encode(values))
+
+    private fun ModuleCompletion.fail(message: String) =
+        complete(ModuleResultStatus.FAILURE, message.take(1024).toByteArray())
+
+    private companion object {
+        const val STATE_PURCHASED = 1L
+        const val STATE_PENDING = 2L
+        const val STATE_CANCELLED = 3L
+    }
+}
+
+/**
+ * Fans store updates out to every PHP listener. Updates that arrive before
+ * the first listener are kept (the last [BACKLOG]) for it, as a WatchChannel
+ * keeps unread values.
+ */
+internal class TransactionUpdates {
+    private val channels = LinkedHashMap<Int, WatchChannel>()
+    private val backlog = ArrayDeque<ByteArray>()
+    private var nextId = 1
+    private var closed = false
+
+    fun watch(): Int {
+        val channel = WatchChannel()
+        val (id, pending) = synchronized(this) {
+            if (closed) channel.close()
+            val id = nextId++
+            if (!closed) channels[id] = channel
+            id to backlog.toList().also { backlog.clear() }
+        }
+        pending.forEach(channel::offer)
+        return id
+    }
+
+    fun next(id: Int, completion: ModuleCompletion) {
+        val channel = synchronized(this) { channels[id] }
+        if (channel == null) {
+            completion.complete(ModuleResultStatus.FAILURE, "Observation is closed".toByteArray())
+        } else {
+            channel.next(completion)
+        }
+    }
+
+    fun stop(id: Int) {
+        synchronized(this) { channels.remove(id) }?.close()
+    }
+
+    fun offer(payload: ByteArray) {
+        val targets = synchronized(this) {
+            if (closed) return
+            if (channels.isEmpty()) {
+                if (backlog.size >= BACKLOG) backlog.removeFirst()
+                backlog.addLast(payload)
+            }
+            channels.values.toList()
+        }
+        targets.forEach { it.offer(payload) }
+    }
+
+    fun close() {
+        val targets = synchronized(this) {
+            closed = true
+            backlog.clear()
+            channels.values.toList().also { channels.clear() }
+        }
+        targets.forEach(WatchChannel::close)
+    }
+
+    private companion object {
+        const val BACKLOG = 4
+    }
 }
