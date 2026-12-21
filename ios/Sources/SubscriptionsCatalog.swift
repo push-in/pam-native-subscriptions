@@ -101,6 +101,20 @@ enum SubscriptionsCatalog {
         return NSDecimalNumber(decimal: rounded).int64Value
     }
 
+    /// The purchase's `appAccountToken`: none for an empty value, and an
+    /// error for anything that is not a UUID (PHP refuses it first; this
+    /// keeps a malformed value from buying without the account binding).
+    static func accountToken(_ text: String) throws -> UUID? {
+        if text.isEmpty { return nil }
+        guard let token = UUID(uuidString: text) else { throw InvalidAccountToken() }
+        return token
+    }
+
+    /// Lowercase, as the App Store Server API reports `appAccountToken`.
+    static func accountText(_ token: UUID?) -> String {
+        token?.uuidString.lowercased() ?? ""
+    }
+
     private static func offer(_ offer: CatalogOffer) -> [String: Any] {
         var value: [String: Any] = [
             "offerToken": "",
@@ -133,4 +147,8 @@ enum SubscriptionsCatalog {
             "recurrenceMode": phase.recurrence.rawValue,
         ]
     }
+}
+
+struct InvalidAccountToken: Error, CustomStringConvertible {
+    var description: String { "The account token must be a UUID." }
 }

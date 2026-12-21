@@ -20,6 +20,13 @@
   decoded the failure message as a wire map and reported "Wire payload is truncated.").
   It now completes as `Failed` with the store's message, and `restore()` maps unknown
   states to `Failed` instead of throwing.
+- `purchase()` and `purchaseOffer()` accept `accountToken`, a UUID that ties the purchase
+  to the signed-in account of the app: it is sent as the App Store `appAccountToken`
+  and the Google Play obfuscated account ID, comes back on
+  `SubscriptionTransaction::$accountToken` (purchase, `restore()` and updates), and lets
+  the server refuse a receipt bought by another account. A value that is not a UUID
+  throws `InvalidArgumentException` before reaching the store. The README's production
+  rules now say how the server checks it and keeps each receipt unique per account.
 - Requires PAM Native 1.46.0 or later (plugin `WatchChannel`). Apps on older cores keep
   resolving 0.2.1.
 - Android: standalone Gradle harness with JVM tests of the product rows and the update

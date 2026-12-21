@@ -51,6 +51,8 @@ $subscriptions->products(['pro.monthly'], function (array $products) use ($subsc
         $product->identifier,
         fn ($transaction) => sendToYourBackend($transaction->verification),
         $product->offerToken,
+        // The signed-in user's UUID from your server (see Production rules).
+        accountToken: yourStoreAccountToken(),
     );
 });
 ```
@@ -100,7 +102,7 @@ Platform SDKs, credentials, entitlements, physical hardware and store configurat
 | `SubscriptionInstallment` | Google Play installment commitment (number of monthly payments). |
 | `SubscriptionCommitment` | App Store billing plan commitment (total and period). |
 | `SubscriptionBillingPlan` | App Store `UpFront` or `Monthly` plan (iOS 26.4+). |
-| `SubscriptionTransaction` | Receive store verification material. |
+| `SubscriptionTransaction` | Receive store verification material and the purchase's `accountToken`. |
 | `SubscriptionPurchaseState` | Handle purchased, pending, cancelled, failed, and revoked states. |
 
 All coded states, kinds, and variants are sequential integer-backed enums. Use enum cases in application code; do not depend on raw wire numbers.
@@ -158,6 +160,10 @@ On iOS the plugin listens to `Transaction.updates` from app start, so the last f
 ## <picture><img src=".github/assets/icons/shield.svg" width="22" height="22" alt=""></picture> Production rules
 
 - Verify every transaction with Apple or Google on your server.
+- Tie each purchase to the signed-in account. `verification` is a bearer receipt: anyone holding a valid one can send it from another account of your app, and Apple and Google will still say it is genuine and active. To refuse that:
+  - give each user a random UUID kept on your server (never an email or a raw user ID) and pass it as `accountToken` to `purchase()` or `purchaseOffer()`. It becomes the App Store `appAccountToken` and the Google Play obfuscated account ID;
+  - on the server, check that the token in the store's signed answer (`appAccountToken` in the App Store Server API transaction, `externalAccountIdentifiers.obfuscatedExternalAccountId` in the Play Developer API `purchases.subscriptionsv2`) is the one of the session's user. Compare case-insensitively;
+  - store the original transaction ID (App Store) or the purchase token (Play, following `linkedPurchaseToken` on upgrades and resubscriptions) as unique per account, and refuse it from a second account.
 - Persist entitlement server-side and reconcile it at sign-in.
 - Acknowledge Google Play only after successful server verification.
 - Run `pam doctor`, `pam test`, and a signed release build on every supported platform.

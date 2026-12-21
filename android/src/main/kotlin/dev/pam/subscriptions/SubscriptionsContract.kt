@@ -38,6 +38,20 @@ internal data class ProductRow(
  * check them against the same recorded payloads as the PHP contract.
  */
 internal object SubscriptionsContract {
+    private val UUID_PATTERN = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+    /**
+     * The purchase's obfuscated account ID: none for an empty token, and an
+     * error for anything that is not a UUID (PHP refuses it first; the App
+     * Store takes only a UUID, so both platforms get the same value, well
+     * under Play's 64-character limit).
+     */
+    fun obfuscatedAccountId(token: String): String? = when {
+        token.isEmpty() -> null
+        UUID_PATTERN.matches(token) -> token.lowercase()
+        else -> throw IllegalArgumentException("The account token must be a UUID.")
+    }
+
     /**
      * One row per base plan or offer, as since 0.1.0: `price` is the regular
      * (last) phase and `offers` holds that row's offer. A product without

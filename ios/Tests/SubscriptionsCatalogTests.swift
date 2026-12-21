@@ -38,6 +38,16 @@ final class SubscriptionsCatalogTests: XCTestCase {
         XCTAssertEqual(phase.recurrence, .once)
     }
 
+    func testAccountTokenIsAUuidAndComesBackLowercase() throws {
+        XCTAssertNil(try SubscriptionsCatalog.accountToken(""))
+        let token = try XCTUnwrap(SubscriptionsCatalog.accountToken("6F2C1B9E-3A4D-4E5F-8A7B-1C2D3E4F5A6B"))
+        XCTAssertEqual(SubscriptionsCatalog.accountText(token), "6f2c1b9e-3a4d-4e5f-8a7b-1c2d3e4f5a6b")
+        XCTAssertEqual(SubscriptionsCatalog.accountText(nil), "")
+        XCTAssertThrowsError(try SubscriptionsCatalog.accountToken("user@example.com")) { error in
+            XCTAssertEqual(String(describing: error), "The account token must be a UUID.")
+        }
+    }
+
     func testUpdatesBeforeTheFirstListenerAreKeptForIt() {
         let updates = TransactionUpdates()
         (1...6).forEach { updates.offer(Data([UInt8($0)])) }

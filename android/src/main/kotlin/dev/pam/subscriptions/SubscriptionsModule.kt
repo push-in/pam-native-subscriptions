@@ -97,6 +97,10 @@ class SubscriptionsModule(context: Context) : NativeModule, PurchasesUpdatedList
         }
         val id = values.text("productId")
         val requested = values.text("offerToken")
+        val account = runCatching { SubscriptionsContract.obfuscatedAccountId(values.text("accountToken")) }.getOrElse {
+            completion.fail(it.message.orEmpty())
+            return
+        }
         val query = QueryProductDetailsParams.newBuilder().setProductList(listOf(subscriptionProduct(id))).build()
         client.queryProductDetailsAsync(query) { result, details ->
             val product = details.productDetailsList.firstOrNull()
@@ -114,7 +118,9 @@ class SubscriptionsModule(context: Context) : NativeModule, PurchasesUpdatedList
                 .setProductDetails(product)
                 .setOfferToken(offer.offerToken)
                 .build()
-            val launch = client.launchBillingFlow(activity, BillingFlowParams.newBuilder().setProductDetailsParamsList(listOf(params)).build())
+            val flow = BillingFlowParams.newBuilder().setProductDetailsParamsList(listOf(params))
+            account?.let(flow::setObfuscatedAccountId)
+            val launch = client.launchBillingFlow(activity, flow.build())
             if (launch.responseCode != BillingClient.BillingResponseCode.OK && purchaseCompletion.compareAndSet(completion, null)) {
                 completion.fail(launch.debugMessage)
             }
@@ -205,14 +211,16 @@ class SubscriptionsModule(context: Context) : NativeModule, PurchasesUpdatedList
             purchase.orderId.orEmpty(),
             purchase.purchaseToken,
             if (purchase.purchaseState == Purchase.PurchaseState.PENDING) STATE_PENDING else STATE_PURCHASED,
+            purchase.accountIdentifiers?.obfuscatedAccountId.orEmpty(),
         )
 
-    private fun transaction(product: String, id: String, token: String, state: Long) =
+    private fun transaction(product: String, id: String, token: String, state: Long, account: String = "") =
         mapOf(
             "productId" to WireValue.Text(product),
             "transactionId" to WireValue.Text(id),
             "verification" to WireValue.Text(token),
             "state" to WireValue.Integer(state),
+            "accountToken" to WireValue.Text(account),
         )
 
     private fun Map<String, WireValue>.text(key: String) = (get(key) as? WireValue.Text)?.value.orEmpty()
