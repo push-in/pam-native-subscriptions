@@ -27,6 +27,20 @@
   the server refuse a receipt bought by another account. A value that is not a UUID
   throws `InvalidArgumentException` before reaching the store. The README's production
   rules now say how the server checks it and keeps each receipt unique per account.
+- `products()` and `restore()` accept `onError`: a store error (offline, billing
+  unavailable, the App Store sign-in dismissed) reaches it with the store's message
+  instead of completing with an empty list. Without `onError` they behave as before.
+- Android: a second `purchase()` while the store sheet is open completes as `Failed`
+  (`Another purchase is in progress.`) instead of taking over the first one's
+  callback, which then never ran. A purchase of another product that completes while
+  the sheet is open (a pending payment that cleared) is a transaction update, not the
+  answer to that `purchase()`.
+- Android: `purchase()` without an `offerToken` fails with the offers to pick from
+  when the product has more than one, instead of buying the first one Play lists
+  (possibly a trial or another base plan). A product with a single offer still buys it.
+- Android: the first transaction update listener also gets the purchases that
+  completed while the app was not running and are not acknowledged yet, which Play
+  refunds after three days.
 - Requires PAM Native 1.46.0 or later (plugin `WatchChannel`). Apps on older cores keep
   resolving 0.2.1.
 - Android: standalone Gradle harness with JVM tests of the product rows and the update

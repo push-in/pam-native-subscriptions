@@ -142,6 +142,22 @@ $request = $subscriptions->products(['pro'], static function (array $products) u
 });
 Runtime::dispatchModuleResult($request, ModuleResultStatus::Failure->value, 'Billing unavailable');
 $assert($failedCatalog === [], 'A failed catalog query must complete with no products.');
+$catalogErrors = [];
+$failedCatalog = null;
+$request = $subscriptions->products(['pro'], static function (array $products) use (&$failedCatalog): void {
+    $failedCatalog = $products;
+}, static function (string $reason) use (&$catalogErrors): void {
+    $catalogErrors[] = $reason;
+});
+Runtime::dispatchModuleResult($request, ModuleResultStatus::Failure->value, 'Billing unavailable');
+$assert($catalogErrors === ['Billing unavailable'] && $failedCatalog === null, 'With $onError, a failed catalog query must report the store message and not complete.');
+$request = $subscriptions->products(['pro'], static function (array $products) use (&$failedCatalog): void {
+    $failedCatalog = $products;
+}, static function (string $reason) use (&$catalogErrors): void {
+    $catalogErrors[] = $reason;
+});
+Runtime::dispatchModuleResult($request, ModuleResultStatus::Success->value, Wire::map(['json' => '[]']));
+$assert($failedCatalog === [] && count($catalogErrors) === 1, 'With $onError, a catalog without the IDs must still complete with no products.');
 
 // purchase(): the 0.2 call shape, then the billing plan and purchaseOffer().
 $bought = null;
@@ -213,6 +229,21 @@ $assert(
         && $restored[1]->accountToken === '',
     'restore() must map unknown states to Failed and keep each account token.',
 );
+$restored = null;
+$request = $subscriptions->restore(static function (array $transactions) use (&$restored): void {
+    $restored = $transactions;
+});
+Runtime::dispatchModuleResult($request, ModuleResultStatus::Failure->value, 'userCancelled');
+$assert($restored === [], 'Without $onError, a failed restore must complete with no transactions.');
+$restoreErrors = [];
+$restored = null;
+$request = $subscriptions->restore(static function (array $transactions) use (&$restored): void {
+    $restored = $transactions;
+}, static function (string $reason) use (&$restoreErrors): void {
+    $restoreErrors[] = $reason;
+});
+Runtime::dispatchModuleResult($request, ModuleResultStatus::Failure->value, 'userCancelled');
+$assert($restoreErrors === ['userCancelled'] && $restored === null, 'With $onError, a failed restore must report the store message and not complete.');
 
 // onTransactionUpdate(): watch, then each update re-arms the next read.
 $updates = [];

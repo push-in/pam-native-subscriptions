@@ -101,6 +101,58 @@ class SubscriptionsContractTest {
         assertEquals(ModuleResultStatus.FAILURE, read(updates, updates.watch()).first)
     }
 
+    @Test
+    fun purchaseBuysTheRequestedOfferOrTheOnlyOne() {
+        val base = OfferChoice("token-monthly", "monthly", "")
+        val trial = OfferChoice("token-monthly-trial", "monthly", "trial-7d")
+        val annual = OfferChoice("token-annual", "annual", "")
+
+        assertEquals("token-monthly-trial", chooseOffer(listOf(base, trial, annual), "token-monthly-trial"))
+        assertEquals("token-monthly", chooseOffer(listOf(base), ""))
+        assertEquals(
+            "Subscription offer not found.",
+            assertThrows(IllegalArgumentException::class.java) { chooseOffer(listOf(base), "token-gone") }.message,
+        )
+        assertThrows(IllegalArgumentException::class.java) { chooseOffer(emptyList(), "") }
+        val ambiguous = assertThrows(IllegalArgumentException::class.java) { chooseOffer(listOf(base, trial, annual), "") }
+        assertEquals(
+            "This subscription has 3 offers (monthly, monthly/trial-7d, annual): pass the offerToken of the one to buy, from products().",
+            ambiguous.message,
+        )
+    }
+
+    @Test
+    fun aSecondPurchaseDoesNotTakeOverTheRunningOne() {
+        val flow = PurchaseFlow<String>()
+        val first = flow.begin("pro", "first callback")!!
+
+        assertNull(flow.begin("pro.yearly", "second callback"))
+        assertNull(flow.launched())
+        first.launched = true
+        assertEquals("first callback", flow.launched()?.completion)
+        assertTrue(flow.end(first))
+        assertTrue(!flow.end(first))
+
+        val next = flow.begin("pro.yearly", "second callback")!!
+        assertEquals("pro.yearly", next.productId)
+        flow.clear()
+        assertNull(flow.launched())
+        assertTrue(!flow.end(next))
+    }
+
+    @Test
+    fun onlyThePurchasedProductAnswersThePurchaseTheRestAreUpdates() {
+        val pendingDone = "pending-basic" to listOf("basic")
+        val bought = "bought-pro" to listOf("pro")
+        val again = "bought-pro-again" to listOf("pro")
+        val products = { purchase: Pair<String, List<String>> -> purchase.second }
+
+        assertEquals(Routing(bought, listOf(pendingDone, again)), route("pro", listOf(pendingDone, bought, again), products))
+        assertEquals(Routing(null, listOf(pendingDone)), route("pro", listOf(pendingDone), products))
+        assertEquals(Routing(null, listOf(pendingDone, bought)), route(null, listOf(pendingDone, bought), products))
+        assertEquals(Routing<Pair<String, List<String>>>(null, emptyList()), route("pro", emptyList(), products))
+    }
+
     /** Numbers as Long, so Int and Long fields compare with the parsed fixture. */
     private fun plain(value: Any?): Any? = when (value) {
         is List<*> -> value.map(::plain)
