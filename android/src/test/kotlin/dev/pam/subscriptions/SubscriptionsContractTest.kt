@@ -141,6 +141,45 @@ class SubscriptionsContractTest {
     }
 
     @Test
+    fun aStepThatThrowsEndsThePurchaseSoTheNextOneStarts() {
+        val flow = PurchaseFlow<String>()
+        val failures = mutableListOf<Pair<String, String>>()
+        val fail = { completion: String, message: String -> failures += completion to message }
+        val first = flow.begin("pro", "first callback")!!
+
+        flow.guard(first, fail) {
+            first.launched = true
+            throw IllegalStateException("launchBillingFlow failed")
+        }
+
+        assertEquals(listOf("first callback" to "launchBillingFlow failed"), failures)
+        assertNull(flow.launched())
+        val second = flow.begin("pro", "second callback")
+        assertEquals("second callback", second?.completion)
+
+        flow.guard(second!!, fail) { throw IllegalArgumentException() }
+        assertEquals("second callback" to IllegalArgumentException::class.java.name, failures.last())
+    }
+
+    @Test
+    fun anExceptionAfterThePurchaseEndedIsRethrownNotReportedTwice() {
+        val flow = PurchaseFlow<String>()
+        val failures = mutableListOf<String>()
+        val entry = flow.begin("pro", "callback")!!
+
+        val thrown = assertThrows(IllegalStateException::class.java) {
+            flow.guard(entry, { _, message -> failures += message }) {
+                assertTrue(flow.end(entry))
+                throw IllegalStateException("after the answer")
+            }
+        }
+
+        assertEquals("after the answer", thrown.message)
+        assertEquals(emptyList<String>(), failures)
+        assertTrue(flow.begin("pro", "next") != null)
+    }
+
+    @Test
     fun onlyThePurchasedProductAnswersThePurchaseTheRestAreUpdates() {
         val pendingDone = "pending-basic" to listOf("basic")
         val bought = "bought-pro" to listOf("pro")

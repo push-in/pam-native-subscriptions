@@ -106,28 +106,33 @@ class SubscriptionsModule(context: Context) : NativeModule, PurchasesUpdatedList
             completion.fail("Another purchase is in progress.")
             return
         }
-        val query = QueryProductDetailsParams.newBuilder().setProductList(listOf(subscriptionProduct(id))).build()
-        client.queryProductDetailsAsync(query) { result, details ->
-            val product = details.productDetailsList.firstOrNull()
-            if (result.responseCode != BillingClient.BillingResponseCode.OK || product == null) {
-                if (flow.end(entry)) completion.fail(result.debugMessage.ifEmpty { "Product not found." })
-                return@queryProductDetailsAsync
-            }
-            val offers = product.subscriptionOfferDetails.orEmpty().map { OfferChoice(it.offerToken, it.basePlanId, it.offerId.orEmpty()) }
-            val token = runCatching { chooseOffer(offers, requested) }.getOrElse {
-                if (flow.end(entry)) completion.fail(it.message.orEmpty())
-                return@queryProductDetailsAsync
-            }
-            val params = BillingFlowParams.ProductDetailsParams.newBuilder()
-                .setProductDetails(product)
-                .setOfferToken(token)
-                .build()
-            val billing = BillingFlowParams.newBuilder().setProductDetailsParamsList(listOf(params))
-            account?.let(billing::setObfuscatedAccountId)
-            entry.launched = true
-            val launch = client.launchBillingFlow(activity, billing.build())
-            if (launch.responseCode != BillingClient.BillingResponseCode.OK && flow.end(entry)) {
-                completion.fail(launch.debugMessage)
+        val fail = { completion: ModuleCompletion, message: String -> completion.fail(message) }
+        flow.guard(entry, fail) {
+            val query = QueryProductDetailsParams.newBuilder().setProductList(listOf(subscriptionProduct(id))).build()
+            client.queryProductDetailsAsync(query) { result, details ->
+                flow.guard(entry, fail) {
+                    val product = details.productDetailsList.firstOrNull()
+                    if (result.responseCode != BillingClient.BillingResponseCode.OK || product == null) {
+                        if (flow.end(entry)) completion.fail(result.debugMessage.ifEmpty { "Product not found." })
+                        return@queryProductDetailsAsync
+                    }
+                    val offers = product.subscriptionOfferDetails.orEmpty().map { OfferChoice(it.offerToken, it.basePlanId, it.offerId.orEmpty()) }
+                    val token = runCatching { chooseOffer(offers, requested) }.getOrElse {
+                        if (flow.end(entry)) completion.fail(it.message.orEmpty())
+                        return@queryProductDetailsAsync
+                    }
+                    val params = BillingFlowParams.ProductDetailsParams.newBuilder()
+                        .setProductDetails(product)
+                        .setOfferToken(token)
+                        .build()
+                    val billing = BillingFlowParams.newBuilder().setProductDetailsParamsList(listOf(params))
+                    account?.let(billing::setObfuscatedAccountId)
+                    entry.launched = true
+                    val launch = client.launchBillingFlow(activity, billing.build())
+                    if (launch.responseCode != BillingClient.BillingResponseCode.OK && flow.end(entry)) {
+                        completion.fail(launch.debugMessage)
+                    }
+                }
             }
         }
     }

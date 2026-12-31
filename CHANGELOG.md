@@ -34,7 +34,9 @@
   (`Another purchase is in progress.`) instead of taking over the first one's
   callback, which then never ran. A purchase of another product that completes while
   the sheet is open (a pending payment that cleared) is a transaction update, not the
-  answer to that `purchase()`.
+  answer to that `purchase()`. A purchase whose Play request throws (building the
+  billing params, launching the sheet) completes as `Failed` with the error, and the
+  next `purchase()` runs.
 - Android: `purchase()` without an `offerToken` fails with the offers to pick from
   when the product has more than one, instead of buying the first one Play lists
   (possibly a trial or another base plan). A product with a single offer still buys it.

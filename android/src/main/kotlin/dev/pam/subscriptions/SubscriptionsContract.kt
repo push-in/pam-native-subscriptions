@@ -152,6 +152,22 @@ internal class PurchaseFlow<C : Any> {
     /** True only for the caller that ends [entry]: each completion runs once. */
     fun end(entry: Entry<C>): Boolean = current.compareAndSet(entry, null)
 
+    /**
+     * Runs one step of [entry]'s purchase. An exception ends the purchase
+     * through [fail], so a step that throws (building the Play params,
+     * launching the sheet) never leaves every later purchase() "in progress".
+     * An exception after the purchase already ended is not this purchase's
+     * answer and is rethrown.
+     */
+    inline fun guard(entry: Entry<C>, fail: (C, String) -> Unit, step: () -> Unit) {
+        try {
+            step()
+        } catch (e: Exception) {
+            if (!end(entry)) throw e
+            fail(entry.completion, e.message ?: e.javaClass.name)
+        }
+    }
+
     fun clear() = current.set(null)
 }
 
