@@ -1,5 +1,7 @@
 package dev.pam.subscriptions
 
+import java.util.concurrent.atomic.AtomicReference
+
 /** One Play Billing pricing phase, as `ProductDetails.PricingPhase` reports it. */
 internal data class PhaseRow(
     val formattedPrice: String,
@@ -98,4 +100,86 @@ internal object SubscriptionsContract {
             "billingCycleCount" to phase.billingCycleCount,
             "recurrenceMode" to phase.recurrenceMode,
         )
+}
+
+/** A Play offer as purchase() sees it (`ProductDetails.SubscriptionOfferDetails`). */
+internal data class OfferChoice(val offerToken: String, val basePlanId: String, val offerId: String)
+
+/**
+ * The offer token purchase() buys: the requested one, or the only offer the
+ * product has. With more than one and no token there is no right guess (Play
+ * does not promise an order, and a trial, a discount and another base plan
+ * charge differently), so the purchase fails with the offers to pick from.
+ */
+internal fun chooseOffer(offers: List<OfferChoice>, requested: String): String {
+    if (requested.isNotEmpty()) {
+        return offers.firstOrNull { it.offerToken == requested }?.offerToken
+            ?: throw IllegalArgumentException("Subscription offer not found.")
+    }
+    return when (offers.size) {
+        0 -> throw IllegalArgumentException("Subscription offer not found.")
+        1 -> offers.single().offerToken
+        else -> throw IllegalArgumentException(
+            "This subscription has ${offers.size} offers (" +
+                offers.joinToString { if (it.offerId.isEmpty()) it.basePlanId else "${it.basePlanId}/${it.offerId}" } +
+                "): pass the offerToken of the one to buy, from products().",
+        )
+    }
+}
+
+/**
+ * The purchase() that owns the Play Billing sheet. Play shows one billing
+ * flow at a time and answers every flow, and every purchase that changes
+ * outside one, through the same onPurchasesUpdated, so a second purchase()
+ * must not take over the first one's callback.
+ */
+internal class PurchaseFlow<C : Any> {
+    class Entry<C>(val productId: String, val completion: C) {
+        /** Set when the sheet is shown: only then can Play answer this purchase. */
+        @Volatile
+        var launched = false
+    }
+
+    private val current = AtomicReference<Entry<C>?>(null)
+
+    /** The new purchase, or null when another one is still running. */
+    fun begin(productId: String, completion: C): Entry<C>? =
+        Entry(productId, completion).takeIf { current.compareAndSet(null, it) }
+
+    /** The purchase whose sheet is showing, the only one Play can answer. */
+    fun launched(): Entry<C>? = current.get()?.takeIf { it.launched }
+
+    /** True only for the caller that ends [entry]: each completion runs once. */
+    fun end(entry: Entry<C>): Boolean = current.compareAndSet(entry, null)
+
+    /**
+     * Runs one step of [entry]'s purchase. An exception ends the purchase
+     * through [fail], so a step that throws (building the Play params,
+     * launching the sheet) never leaves every later purchase() "in progress".
+     * An exception after the purchase already ended is not this purchase's
+     * answer and is rethrown.
+     */
+    inline fun guard(entry: Entry<C>, fail: (C, String) -> Unit, step: () -> Unit) {
+        try {
+            step()
+        } catch (e: Exception) {
+            if (!end(entry)) throw e
+            fail(entry.completion, e.message ?: e.javaClass.name)
+        }
+    }
+
+    fun clear() = current.set(null)
+}
+
+/** Where the purchases of one successful onPurchasesUpdated go. */
+internal data class Routing<P>(val answer: P?, val updates: List<P>)
+
+/**
+ * The first purchase of [productId] answers the running purchase(); every
+ * other one (a pending purchase that completed, one bought outside the app)
+ * is a transaction update. Without a running purchase all are updates.
+ */
+internal fun <P> route(productId: String?, purchases: List<P>, productsOf: (P) -> List<String>): Routing<P> {
+    val answer = productId?.let { id -> purchases.firstOrNull { id in productsOf(it) } }
+    return Routing(answer, purchases.filter { it !== answer })
 }

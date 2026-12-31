@@ -44,7 +44,7 @@ $subscriptions = new Subscriptions();
 $subscriptions->products(['pro.monthly'], function (array $products) use ($subscriptions): void {
     $product = $products[0] ?? null;
     if ($product === null) {
-        return;
+        return; // the store knows none of these IDs
     }
 
     $subscriptions->purchase(
@@ -54,10 +54,13 @@ $subscriptions->products(['pro.monthly'], function (array $products) use ($subsc
         // The signed-in user's UUID from your server (see Production rules).
         accountToken: yourStoreAccountToken(),
     );
+}, onError: function (string $reason): void {
+    // The store could not answer (offline, billing unavailable): offer a retry.
+    error_log($reason);
 });
 ```
 
-The purchase result distinguishes purchased, pending, cancelled and failed states through `SubscriptionPurchaseState`. Use `restore()` during account recovery and after sign-in on a new device, and `acknowledge()` for Google Play purchases after your server verified them.
+The purchase result distinguishes purchased, pending, cancelled and failed states through `SubscriptionPurchaseState`. Only one purchase runs at a time: a `purchase()` while another one's store sheet is open completes as `Failed` on Android (`Another purchase is in progress.`), and the first one still gets its answer. `products()` and `restore()` take an optional `onError`; without it, a store error completes with an empty list, as in 0.2.1, which looks the same as no products or no subscriptions. Use `restore()` during account recovery and after sign-in on a new device, and `acknowledge()` for Google Play purchases after your server verified them.
 
 Never grant durable entitlement from the device callback alone. Send `verification` (a signed JWS on iOS, a Play purchase token on Android) to your backend, validate it with the App Store Server API or Google Play Developer API, persist the entitlement, then acknowledge Google Play purchases.
 
@@ -132,7 +135,7 @@ $subscriptions->products(['pro.yearly'], function (array $products) use ($subscr
 });
 ```
 
-`purchaseOffer()` passes the Play `offerToken` or the App Store `billingPlan` for you. With `purchase()`, pass `billingPlan: SubscriptionBillingPlan::Monthly` yourself; on a device or build that cannot sell the monthly plan the purchase completes as `Failed` with the reason, and never falls back to the up-front price. Show the commitment next to the price before the purchase; the store sheet shows it again. On the App Store, the signed transaction your server verifies carries the plan (`billingPlanType`, `commitmentInfo`).
+`purchaseOffer()` passes the Play `offerToken` or the App Store `billingPlan` for you. On Google Play, `purchase()` without an `offerToken` buys the product's only offer; when it has more than one (a base plan and a trial, or two base plans), the purchase completes as `Failed` with the offers to pick from, instead of buying whichever one Play lists first. With `purchase()`, pass `billingPlan: SubscriptionBillingPlan::Monthly` yourself; on a device or build that cannot sell the monthly plan the purchase completes as `Failed` with the reason, and never falls back to the up-front price. Show the commitment next to the price before the purchase; the store sheet shows it again. On the App Store, the signed transaction your server verifies carries the plan (`billingPlanType`, `commitmentInfo`).
 
 <a id="transaction-updates"></a>
 ## <picture><img src=".github/assets/icons/sparkle.svg" width="22" height="22" alt=""></picture> Transaction updates
@@ -154,7 +157,7 @@ $listener = $subscriptions->onTransactionUpdate(
 
 If the listener throws (your backend was unreachable, say), the exception is reported as a module error and the next update still arrives; `restore()` at the next sign-in recovers the one that failed. Without `onError`, a start failure is reported as a module error too, which your code cannot catch around `onTransactionUpdate()`.
 
-On iOS the plugin listens to `Transaction.updates` from app start, so the last four updates that arrive before the first listener are delivered to it. Google Play does not report renewals to the device: use Real-time developer notifications on your server for them. Updates are a live signal; your server and `restore()` remain the source of truth.
+On iOS the plugin listens to `Transaction.updates` from app start, so the last four updates that arrive before the first listener are delivered to it. On Google Play, the first listener also gets the purchases that completed while the app was not running and are not acknowledged yet (a pending payment that cleared, a purchase from the Play Store): Play refunds a purchase that is not acknowledged within three days. A purchase of another product that completes while the store sheet is open is an update too, not the answer to that `purchase()`. Google Play does not report renewals to the device: use Real-time developer notifications on your server for them. The same purchase can therefore reach your app twice, as the `purchase()` result and again as an update until it is acknowledged, so make the server step idempotent: key it on the purchase token or transaction ID. Updates are a live signal; your server and `restore()` remain the source of truth.
 
 <a id="production-rules"></a>
 ## <picture><img src=".github/assets/icons/shield.svg" width="22" height="22" alt=""></picture> Production rules
@@ -174,7 +177,8 @@ Security vulnerabilities should be reported through the repository security poli
 <a id="troubleshooting"></a>
 ## <picture><img src=".github/assets/icons/terminal.svg" width="22" height="22" alt=""></picture> Troubleshooting
 
-- **Products are empty:** verify identifiers, store availability, agreements, and test account.
+- **Products are empty:** pass `onError` to tell a store error from unknown identifiers, then verify identifiers, store availability, agreements, and test account.
+- **Android purchase fails with "This subscription has N offers":** pass the `offerToken` of the offer the user picked, or use `purchaseOffer()`.
 - **Purchase remains pending:** preserve state and wait for store resolution.
 - **Restore finds nothing:** verify the signed-in store account and server entitlement mapping.
 - **Native integration is stale:** run `pam doctor --fix`, rebuild the native host, and inspect the first reported diagnostic.

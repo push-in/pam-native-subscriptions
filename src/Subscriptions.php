@@ -27,10 +27,16 @@ final class Subscriptions
     private static array $listeners = [];
 
     /**
+     * Without $onError, a store error (no connection, billing unavailable)
+     * completes with no products, as in 0.2.1. With $onError, it receives
+     * the store's message instead and $complete is not called, so an empty
+     * list always means the store knows none of the IDs.
+     *
      * @param list<string> $ids
      * @param Closure(list<SubscriptionProduct>): void $complete
+     * @param (Closure(string): void)|null $onError
      */
-    public function products(array $ids, Closure $complete): int
+    public function products(array $ids, Closure $complete, ?Closure $onError = null): int
     {
         $this->ids($ids);
 
@@ -38,7 +44,10 @@ final class Subscriptions
             self::MODULE,
             'products',
             ['ids' => json_encode(array_values($ids), JSON_THROW_ON_ERROR)],
-            static function (NativeModuleResult $result) use ($complete): void {
+            static function (NativeModuleResult $result) use ($complete, $onError): void {
+                if (self::failed($result, $onError)) {
+                    return;
+                }
                 $complete(array_map(self::product(...), self::rows($result)));
             },
         );
@@ -46,7 +55,9 @@ final class Subscriptions
 
     /**
      * Buys a subscription. `$offerToken` picks a Google Play base plan or
-     * offer (empty: the first one). `$billingPlan` picks an App Store billing
+     * offer; it can stay empty only when the product has a single one (with
+     * more, the purchase fails as Failed and says so, instead of buying
+     * whichever offer Play lists first). `$billingPlan` picks an App Store billing
      * plan on iOS 26.4+; asking for SubscriptionBillingPlan::Monthly on an
      * older iOS, or in an app built without the iOS 26.5 SDK, fails with a
      * message instead of buying the up-front plan. Each platform ignores the
@@ -107,14 +118,24 @@ final class Subscriptions
         return $this->purchase($product->identifier, $complete, $offer->offerToken, $offer->billingPlan, $accountToken);
     }
 
-    /** @param Closure(list<SubscriptionTransaction>): void $complete */
-    public function restore(Closure $complete): int
+    /**
+     * $onError works as in products(): with it, a store error (the user
+     * dismissed the App Store sign-in, Play is not reachable) is reported
+     * instead of looking like an account without subscriptions.
+     *
+     * @param Closure(list<SubscriptionTransaction>): void $complete
+     * @param (Closure(string): void)|null $onError
+     */
+    public function restore(Closure $complete, ?Closure $onError = null): int
     {
         return NativeModules::call(
             self::MODULE,
             'restore',
             [],
-            static function (NativeModuleResult $result) use ($complete): void {
+            static function (NativeModuleResult $result) use ($complete, $onError): void {
+                if (self::failed($result, $onError)) {
+                    return;
+                }
                 $complete(array_map(self::transactionFrom(...), self::rows($result)));
             },
         );
@@ -228,6 +249,22 @@ final class Subscriptions
                 }
             },
         );
+    }
+
+    /**
+     * A failure carries the store's message, not a wire map: hand it to
+     * $onError when the app asked for it.
+     *
+     * @param (Closure(string): void)|null $onError
+     */
+    private static function failed(NativeModuleResult $result, ?Closure $onError): bool
+    {
+        if ($result->succeeded() || $onError === null) {
+            return false;
+        }
+        $onError($result->message());
+
+        return true;
     }
 
     /** @return list<array<array-key, mixed>> */

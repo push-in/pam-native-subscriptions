@@ -19,14 +19,15 @@ import dev.pam.nativeapp.modules.NativeModule
 import dev.pam.nativeapp.modules.WatchChannel
 import dev.pam.nativeapp.protocol.WireMap
 import dev.pam.nativeapp.protocol.WireValue
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONArray
 import org.json.JSONObject
 
 class SubscriptionsModule(context: Context) : NativeModule, PurchasesUpdatedListener, AutoCloseable {
     private val activity = context as? ComponentActivity
-    private val purchaseCompletion = AtomicReference<ModuleCompletion?>(null)
+    private val flow = PurchaseFlow<ModuleCompletion>()
     private val updates = TransactionUpdates()
+    private val unacknowledgedQueried = AtomicBoolean(false)
     private val client = BillingClient.newBuilder(context.applicationContext)
         .setListener(this)
         .enablePendingPurchases(PendingPurchasesParams.newBuilder().enableOneTimeProducts().build())
@@ -41,7 +42,7 @@ class SubscriptionsModule(context: Context) : NativeModule, PurchasesUpdatedList
             // Updates only need the listener registered; a store that is not
             // reachable yet still delivers them once the client connects.
             "watch" -> {
-                ready(null) {}
+                ready(null) { if (unacknowledgedQueried.compareAndSet(false, true)) offerUnacknowledged() }
                 completion.ok(mapOf("subscription" to WireValue.Integer(updates.watch().toLong())))
             }
             "next" -> updates.next(values.integer("subscription").toInt(), completion)
@@ -101,52 +102,83 @@ class SubscriptionsModule(context: Context) : NativeModule, PurchasesUpdatedList
             completion.fail(it.message.orEmpty())
             return
         }
-        val query = QueryProductDetailsParams.newBuilder().setProductList(listOf(subscriptionProduct(id))).build()
-        client.queryProductDetailsAsync(query) { result, details ->
-            val product = details.productDetailsList.firstOrNull()
-            if (result.responseCode != BillingClient.BillingResponseCode.OK || product == null) {
-                completion.fail(result.debugMessage.ifEmpty { "Product not found." })
-                return@queryProductDetailsAsync
-            }
-            val offer = product.subscriptionOfferDetails.orEmpty().firstOrNull { requested.isEmpty() || it.offerToken == requested }
-            if (offer == null) {
-                completion.fail("Subscription offer not found.")
-                return@queryProductDetailsAsync
-            }
-            purchaseCompletion.set(completion)
-            val params = BillingFlowParams.ProductDetailsParams.newBuilder()
-                .setProductDetails(product)
-                .setOfferToken(offer.offerToken)
-                .build()
-            val flow = BillingFlowParams.newBuilder().setProductDetailsParamsList(listOf(params))
-            account?.let(flow::setObfuscatedAccountId)
-            val launch = client.launchBillingFlow(activity, flow.build())
-            if (launch.responseCode != BillingClient.BillingResponseCode.OK && purchaseCompletion.compareAndSet(completion, null)) {
-                completion.fail(launch.debugMessage)
+        val entry = flow.begin(id, completion) ?: run {
+            completion.fail("Another purchase is in progress.")
+            return
+        }
+        val fail = { completion: ModuleCompletion, message: String -> completion.fail(message) }
+        flow.guard(entry, fail) {
+            val query = QueryProductDetailsParams.newBuilder().setProductList(listOf(subscriptionProduct(id))).build()
+            client.queryProductDetailsAsync(query) { result, details ->
+                flow.guard(entry, fail) {
+                    val product = details.productDetailsList.firstOrNull()
+                    if (result.responseCode != BillingClient.BillingResponseCode.OK || product == null) {
+                        if (flow.end(entry)) completion.fail(result.debugMessage.ifEmpty { "Product not found." })
+                        return@queryProductDetailsAsync
+                    }
+                    val offers = product.subscriptionOfferDetails.orEmpty().map { OfferChoice(it.offerToken, it.basePlanId, it.offerId.orEmpty()) }
+                    val token = runCatching { chooseOffer(offers, requested) }.getOrElse {
+                        if (flow.end(entry)) completion.fail(it.message.orEmpty())
+                        return@queryProductDetailsAsync
+                    }
+                    val params = BillingFlowParams.ProductDetailsParams.newBuilder()
+                        .setProductDetails(product)
+                        .setOfferToken(token)
+                        .build()
+                    val billing = BillingFlowParams.newBuilder().setProductDetailsParamsList(listOf(params))
+                    account?.let(billing::setObfuscatedAccountId)
+                    entry.launched = true
+                    val launch = client.launchBillingFlow(activity, billing.build())
+                    if (launch.responseCode != BillingClient.BillingResponseCode.OK && flow.end(entry)) {
+                        completion.fail(launch.debugMessage)
+                    }
+                }
             }
         }
     }
 
     override fun onPurchasesUpdated(result: BillingResult, purchases: MutableList<Purchase>?) {
-        val completion = purchaseCompletion.getAndSet(null)
-        if (completion == null) {
-            // Not an answer to purchase(): a pending purchase that completed,
-            // or one finished outside the app while it runs.
-            if (result.responseCode == BillingClient.BillingResponseCode.OK) {
-                purchases.orEmpty().forEach { updates.offer(WireMap.encode(transaction(it))) }
+        val entry = flow.launched()
+        if (result.responseCode == BillingClient.BillingResponseCode.OK) {
+            // Purchases of another product are not this flow's answer: a
+            // pending purchase that completed, or one finished outside the app.
+            val routing = route(entry?.productId, purchases.orEmpty()) { it.products }
+            routing.updates.forEach { updates.offer(WireMap.encode(transaction(it))) }
+            when {
+                entry == null -> Unit
+                routing.answer != null -> if (flow.end(entry)) entry.completion.ok(transaction(routing.answer))
+                purchases.isNullOrEmpty() -> if (flow.end(entry)) entry.completion.fail(result.debugMessage)
             }
             return
         }
+        if (entry == null || !flow.end(entry)) {
+            return
+        }
         if (result.responseCode == BillingClient.BillingResponseCode.USER_CANCELED) {
-            completion.ok(transaction("", "", "", STATE_CANCELLED))
-            return
+            entry.completion.ok(transaction("", "", "", STATE_CANCELLED))
+        } else {
+            entry.completion.fail(result.debugMessage)
         }
-        val purchase = purchases?.firstOrNull()
-        if (result.responseCode != BillingClient.BillingResponseCode.OK || purchase == null) {
-            completion.fail(result.debugMessage)
-            return
+    }
+
+    /**
+     * Purchases that completed while the app was not running (a pending
+     * payment, a purchase from the Play Store) reach no listener, and Play
+     * refunds a purchase that is not acknowledged within three days. The
+     * first listener gets them as updates, as iOS replays unfinished
+     * transactions on `Transaction.updates`.
+     */
+    private fun offerUnacknowledged() {
+        val params = QueryPurchasesParams.newBuilder().setProductType(BillingClient.ProductType.SUBS).build()
+        client.queryPurchasesAsync(params) { result, purchases ->
+            if (result.responseCode != BillingClient.BillingResponseCode.OK) {
+                unacknowledgedQueried.set(false)
+                return@queryPurchasesAsync
+            }
+            purchases
+                .filter { it.purchaseState == Purchase.PurchaseState.PURCHASED && !it.isAcknowledged }
+                .forEach { updates.offer(WireMap.encode(transaction(it))) }
         }
-        completion.ok(transaction(purchase))
     }
 
     private fun restore(completion: ModuleCompletion) {
@@ -176,7 +208,7 @@ class SubscriptionsModule(context: Context) : NativeModule, PurchasesUpdatedList
     }
 
     override fun close() {
-        purchaseCompletion.set(null)
+        flow.clear()
         updates.close()
         client.endConnection()
     }
